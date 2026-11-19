@@ -1,7 +1,9 @@
 package historydlq
 
 import (
+	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"testing"
 
@@ -24,6 +26,56 @@ type corruptionTestContext struct {
 }
 
 func (c corruptionTestContext) Logger() log.Logger { return c.logger }
+
+func TestSegmentListEntriesFailsOnCorruptMetadata(t *testing.T) {
+	t.Parallel()
+	segment, ctx, refs, _ := deleteFixture(t)
+	segmentRef := deleteRequest(testSegmentRef(ctx, refs[0].Queue)).Segment
+	segment.Entries[refs[2].MessageID].Get(ctx).MessageId += 100
+	beforeState := proto.Clone(segment.SegmentState)
+	corruptState := proto.Clone(segment.Entries[refs[2].MessageID].Get(ctx))
+	core, logs := observer.New(zap.ErrorLevel)
+	observedCtx := corruptionTestContext{MockMutableContext: ctx, logger: log.NewZapLogger(zap.New(core))}
+	handler := metricstest.NewCaptureHandler()
+	capture := handler.StartCapture()
+	t.Cleanup(func() { handler.StopCapture(capture) })
+	ctx.HandleMetricsHandler = func() metrics.Handler { return handler }
+	req := ListEntriesRequest{Segment: segmentRef, InclusiveMaxMessageID: math.MaxInt64, PageSize: 1}
+	for _, want := range refs[:2] {
+		page, err := segment.ListEntries(observedCtx, req)
+		require.NoError(t, err)
+		require.Equal(t, []MessageRef{want}, page.Refs)
+		require.NotEmpty(t, page.NextPageToken)
+		req.NextPageToken = page.NextPageToken
+	}
+	page, err := segment.ListEntries(observedCtx, req)
+	require.ErrorAs(t, err, new(*serviceerror.DataLoss))
+	require.ErrorContains(t, err, fmt.Sprint(refs[2].MessageID))
+	require.Empty(t, page)
+	stats, err := segment.DescribeSegment(observedCtx, segmentRef)
+	require.NoError(t, err)
+	require.Equal(t, SegmentStats{
+		PendingCount: 3, LastMessageID: refs[1].MessageID,
+	}, stats)
+	require.Len(t, logs.All(), 2)
+	for _, entry := range logs.All() {
+		require.Equal(t, refs[2].MessageID, entry.ContextMap()["entry-key"])
+		require.Equal(t, refs[2].MessageID+100, entry.ContextMap()["dlq-message-id"])
+		require.EqualValues(t, segmentRef.Queue.CategoryID, entry.ContextMap()["queue-task-category-id"])
+		require.Equal(t, segmentRef.Queue.SourceCluster, entry.ContextMap()["xdc-source-cluster"])
+		require.Equal(t, segmentRef.Queue.TargetCluster, entry.ContextMap()["xdc-target-cluster"])
+		require.NotEmpty(t, entry.ContextMap()["operation"])
+		require.NotEmpty(t, entry.ContextMap()["error"])
+	}
+	recordings := capture.SnapshotMetric(metrics.HistoryDLQCorruptEntry.Name())
+	require.Len(t, recordings, 2)
+	for _, recording := range recordings {
+		require.Equal(t, int64(1), recording.Value)
+		require.Empty(t, recording.Tags)
+	}
+	protorequire.ProtoEqual(t, beforeState, segment.SegmentState)
+	protorequire.ProtoEqual(t, corruptState, segment.Entries[refs[2].MessageID].Get(ctx))
+}
 
 func TestDeleteEntriesCorruptMetadataAbortsBatch(t *testing.T) {
 	t.Parallel()
@@ -145,4 +197,20 @@ func TestDeleteEntriesLogsCorruptEntryOnce(t *testing.T) {
 			}}, recordings)
 		})
 	}
+}
+
+func TestSegmentReadFailsOnCorruptPayload(t *testing.T) {
+	t.Parallel()
+	segment, ctx, segmentRef, refs := metadataFixture(t)
+	segment.Entries[refs[0].MessageID].Get(ctx).Task = nil
+	core, logs := observer.New(zap.ErrorLevel)
+	observedCtx := corruptionTestContext{MockMutableContext: ctx, logger: log.NewZapLogger(zap.New(core))}
+	req := ReadSegmentMessagesRequest{Segment: segmentRef, InclusiveMaxMessageID: math.MaxInt64, PageSize: 1}
+	page, err := segment.ReadSegmentMessages(observedCtx, req)
+	require.ErrorAs(t, err, new(*serviceerror.DataLoss))
+	require.Empty(t, page)
+	require.Len(t, segment.Entries, 2)
+	require.Len(t, logs.All(), 1)
+	require.Equal(t, refs[0].MessageID, logs.All()[0].ContextMap()["dlq-message-id"])
+	require.Equal(t, "ReadSegmentMessages", logs.All()[0].ContextMap()["operation"])
 }
