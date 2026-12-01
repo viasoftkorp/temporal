@@ -24,17 +24,23 @@ import (
 	nexuspb "go.temporal.io/api/nexus/v1"
 	"go.temporal.io/api/operatorservice/v1"
 	taskqueuepb "go.temporal.io/api/taskqueue/v1"
+	updatepb "go.temporal.io/api/update/v1"
 	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	sdkclient "go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
 	"go.temporal.io/server/api/adminservice/v1"
+	persistencespb "go.temporal.io/server/api/persistence/v1"
 	"go.temporal.io/server/chasm"
 	"go.temporal.io/server/chasm/lib/callback"
 	chasmnexusoperation "go.temporal.io/server/chasm/lib/nexusoperation"
+	chasmworkflowpb "go.temporal.io/server/chasm/lib/workflow/gen/workflowpb/v1"
 	"go.temporal.io/server/common/dynamicconfig"
 	commonnexus "go.temporal.io/server/common/nexus"
 	"go.temporal.io/server/common/nexus/nexusrpc"
 	"go.temporal.io/server/common/nexus/nexustest"
+	"go.temporal.io/server/common/persistence/serialization"
 	"go.temporal.io/server/common/testing/await"
 	"go.temporal.io/server/common/testing/testvars"
 	"go.temporal.io/server/service/history/hsm/callbacks"
@@ -242,6 +248,152 @@ func (s *NexusStateReplicationSuite) TestTimeoutCleanupConflictReappliesTimeout(
 		_, err = s.clusters[1].FrontendClient().RespondWorkflowTaskCompleted(ctx, &workflowservice.RespondWorkflowTaskCompletedRequest{TaskToken: task.TaskToken, Commands: []*commandpb.Command{scheduleBufferedNexusOperationCommandWithTimeout(endpoint, "after-conflict", time.Minute)}})
 		s.Require().NoError(err)
 	})
+}
+
+func (s *NexusStateReplicationSuite) TestWorkflowUpdateCallbackReferenceReplicatesAcrossFailover() {
+	if !s.chasmEnabled {
+		s.T().Skip("workflow Update callback references are stored in CHASM")
+	}
+
+	for _, cluster := range s.clusters {
+		cluster.OverrideDynamicConfig(s.T(), dynamicconfig.EnableWorkflowUpdateCallbacks, true)
+	}
+
+	ctx := testcore.NewContext()
+	ns := s.createGlobalNamespace()
+	clients := make([]sdkclient.Client, len(s.clusters))
+	workers := make([]worker.Worker, len(s.clusters))
+	taskQueue := "update-callback-request-id-replication"
+	workflowID := "update-callback-request-id-replication"
+	updateID := "update-id"
+	requestID := "request-id"
+
+	wf := func(ctx workflow.Context) error {
+		err := workflow.SetUpdateHandler(ctx, "update", func(ctx workflow.Context) error {
+			workflow.GetSignalChannel(ctx, "complete-update").Receive(ctx, nil)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		workflow.GetSignalChannel(ctx, "stop").Receive(ctx, nil)
+		return nil
+	}
+
+	for i, cluster := range s.clusters {
+		client, err := sdkclient.Dial(sdkclient.Options{
+			HostPort:  cluster.Host().FrontendGRPCAddress(),
+			Namespace: ns,
+		})
+		s.NoError(err)
+		s.T().Cleanup(client.Close)
+		clients[i] = client
+		workers[i] = worker.New(client, taskQueue, worker.Options{})
+		workers[i].RegisterWorkflow(wf)
+		s.NoError(workers[i].Start())
+		s.T().Cleanup(workers[i].Stop)
+	}
+
+	run, err := clients[0].ExecuteWorkflow(ctx, sdkclient.StartWorkflowOptions{
+		ID:        workflowID,
+		TaskQueue: taskQueue,
+	}, wf)
+	s.NoError(err)
+
+	request := &workflowservice.UpdateWorkflowExecutionRequest{
+		Namespace:         ns,
+		WorkflowExecution: &commonpb.WorkflowExecution{WorkflowId: workflowID, RunId: run.GetRunID()},
+		WaitPolicy:        &updatepb.WaitPolicy{LifecycleStage: enumspb.UPDATE_WORKFLOW_EXECUTION_LIFECYCLE_STAGE_ACCEPTED},
+		Request: &updatepb.Request{
+			Meta:      &updatepb.Meta{UpdateId: updateID},
+			Input:     &updatepb.Input{Name: "update"},
+			RequestId: requestID,
+			CompletionCallbacks: []*commonpb.Callback{{
+				Variant: &commonpb.Callback_Nexus_{Nexus: &commonpb.Callback_Nexus{Url: "http://localhost:9999/callback"}},
+			}},
+		},
+	}
+	_, err = s.clusters[0].FrontendClient().UpdateWorkflowExecution(ctx, request)
+	s.NoError(err)
+
+	assertOneUpdateCallback := func(clusterIndex int) bool {
+		response, err := clients[clusterIndex].DescribeWorkflowExecution(ctx, workflowID, run.GetRunID())
+		if err != nil {
+			return false
+		}
+		callbackCount := 0
+		for _, cb := range response.GetCallbacks() {
+			if cb.GetTrigger().GetUpdateWorkflowExecutionCompleted() != nil {
+				callbackCount++
+			}
+		}
+		return callbackCount == 1
+	}
+	await.RequireTrue(s.T(), func() bool { return assertOneUpdateCallback(1) }, 20*time.Second, 100*time.Millisecond)
+	readAttachmentReferences := func(ctx context.Context) (*chasmworkflowpb.CallbackAttachmentEventReference, *persistencespb.RequestIDInfo, error) {
+		description, err := s.clusters[1].AdminClient().DescribeMutableState(
+			ctx,
+			&adminservice.DescribeMutableStateRequest{
+				Namespace: ns,
+				Execution: &commonpb.WorkflowExecution{
+					WorkflowId: workflowID,
+					RunId:      run.GetRunID(),
+				},
+				Archetype: chasm.WorkflowArchetype,
+			},
+		)
+		if err != nil {
+			return nil, nil, err
+		}
+		state := description.GetDatabaseMutableState()
+		updateNode := state.GetChasmNodes()["Updates#"+updateID]
+		if updateNode == nil {
+			return nil, nil, fmt.Errorf("CHASM Update node %q is missing", updateID)
+		}
+		updateState := &chasmworkflowpb.UpdateState{}
+		if err := serialization.Decode(updateNode.GetData(), updateState); err != nil {
+			return nil, nil, err
+		}
+		return updateState.GetCallbackAttachmentEventReferences()[requestID], state.GetExecutionState().GetRequestIds()[requestID], nil
+	}
+	const eventType = enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED
+	var originalEventID int64
+	await.Require(ctx, s.T(), func(t *await.T) {
+		reference, legacy, err := readAttachmentReferences(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, eventType, reference.GetEventType())
+		require.Positive(t, reference.GetEventId())
+		require.Equal(t, eventType, legacy.GetEventType())
+		require.Equal(t, reference.GetEventId(), legacy.GetEventId())
+		originalEventID = reference.GetEventId()
+	}, 20*time.Second, 100*time.Millisecond)
+
+	s.failover(ns, 0, s.clusters[1].ClusterName(), 2)
+	_, err = s.clusters[1].FrontendClient().UpdateWorkflowExecution(ctx, request)
+	s.Require().NoError(err)
+	s.True(assertOneUpdateCallback(1))
+
+	reference, legacy, err := readAttachmentReferences(ctx)
+	s.Require().NoError(err)
+	s.Equal(eventType, reference.GetEventType())
+	s.Equal(originalEventID, reference.GetEventId())
+	s.Equal(eventType, legacy.GetEventType())
+	s.Equal(originalEventID, legacy.GetEventId())
+
+	s.NoError(clients[1].SignalWorkflow(ctx, workflowID, run.GetRunID(), "complete-update", nil))
+	s.NoError(clients[1].SignalWorkflow(ctx, workflowID, run.GetRunID(), "stop", nil))
+	s.NoError(clients[1].GetWorkflow(ctx, workflowID, run.GetRunID()).Get(ctx, nil))
+
+	// Read history after completion so any attachment event buffered by the retry has flushed.
+	history := clients[1].GetWorkflowHistory(ctx, workflowID, run.GetRunID(), false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	for history.HasNext() {
+		event, err := history.Next()
+		s.Require().NoError(err)
+		for _, options := range event.GetWorkflowExecutionOptionsUpdatedEventAttributes().GetWorkflowUpdateOptions() {
+			s.False(options.GetUpdateId() == updateID && options.GetAttachedRequestId() == requestID,
+				"failover retry wrote another attachment event: %v", event.GetEventId())
+		}
+	}
 }
 
 // TestNexusOperationEventsReplicated tests that nexus related operation events and state updates are replicated
