@@ -1209,6 +1209,10 @@ var (
 		"describe_workflow_signal_backlinks",
 		WithDescription("The number of signal backlinks resolved from the CHASM IncomingSignals map in DescribeWorkflow responses."),
 	)
+	SignalBacklinkRepairFailures = NewCounterDef(
+		"signal_backlink_repair_failures",
+		WithDescription("The number of workflow transactions where signal backlink repair failed at transaction close."),
+	)
 	WorkflowBackoffCount                  = NewCounterDef("workflow_backoff_timer")
 	WorkflowRetryBackoffTimerCount        = NewCounterDef("workflow_retry_backoff_timer")
 	WorkflowCronBackoffTimerCount         = NewCounterDef("workflow_cron_backoff_timer")

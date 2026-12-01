@@ -331,7 +331,7 @@ func (m *workflowTaskStateMachine) AddWorkflowTaskScheduledEventAsHeartbeat(
 		m.ms.executionInfo.WorkflowTaskAttempt = 1
 		workflowTaskType = enumsspb.WORKFLOW_TASK_TYPE_NORMAL
 		createWorkflowTaskScheduledEvent = true
-		if err := m.ms.updatePendingEventIDs(m.ms.hBuilder.FlushBufferToCurrentBatch()); err != nil {
+		if err := m.ms.flushBufferAndUpdateEventIDs(); err != nil {
 			return nil, err
 		}
 	}

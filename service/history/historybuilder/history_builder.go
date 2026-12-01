@@ -52,10 +52,18 @@ type (
 
 	// BufferedEventIDs contains mappings used to finalize references to flushed events.
 	BufferedEventIDs struct {
-		ScheduledIDToStartedID   map[int64]int64
-		LegacyRequestIDToEventID map[string]int64
+		ScheduledIDToStartedID map[int64]int64
+		// LegacyRequestIDToEventID contains only events from the current flush.
+		LegacyRequestIDToEventID map[RequestEventKey]int64
+		// SignalRequestIDToEventID is retained through transaction close for backlink repair.
+		SignalRequestIDToEventID map[string]int64
 		CallbackMirrorEventIDs   map[CallbackMirrorEventKey]int64
 		UpdateCallbackEventIDs   map[UpdateCallbackRequestKey]int64
+	}
+
+	RequestEventKey struct {
+		RequestID string
+		EventType enumspb.EventType
 	}
 
 	// CallbackMirrorEventKey identifies the buffered source of a legacy mirror of a CHASM reference.
@@ -102,7 +110,6 @@ func New(
 			memLatestBatch:         nil,
 			memBufferBatch:         nil,
 			scheduledIDToStartedID: make(map[int64]int64),
-			requestIDToEventID:     make(map[string]int64),
 
 			maxEventBatchSizeInBytes: maxEventBatchSizeInBytes,
 
@@ -137,7 +144,6 @@ func NewImmutable(histories ...[]*historypb.HistoryEvent) *HistoryBuilder {
 			memLatestBatch:         nil,
 			memBufferBatch:         nil,
 			scheduledIDToStartedID: nil,
-			requestIDToEventID:     nil,
 
 			metricsHandler: nil,
 		},
@@ -163,7 +169,6 @@ func NewImmutableForUpdateNextEventID(lastVersionHistoryItem *historyspb.Version
 			memLatestBatch:         nil,
 			memBufferBatch:         nil,
 			scheduledIDToStartedID: nil,
-			requestIDToEventID:     nil,
 
 			metricsHandler: nil,
 		},
