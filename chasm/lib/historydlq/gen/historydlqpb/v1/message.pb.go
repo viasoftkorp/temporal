@@ -8,7 +8,6 @@ package historydlqpb
 
 import (
 	reflect "reflect"
-	"strconv"
 	sync "sync"
 	unsafe "unsafe"
 
@@ -24,75 +23,17 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// Resolution identifies the operation that removes a DLQ entry.
-type Resolution int32
-
-const (
-	RESOLUTION_UNSPECIFIED Resolution = 0 // No resolution was specified.
-	RESOLUTION_MERGED      Resolution = 1 // The task was accepted back into processing, but may still fail during execution.
-	RESOLUTION_PURGED      Resolution = 2 // The operator discarded the task without re-enqueueing it.
-)
-
-// Enum value maps for Resolution.
-var (
-	Resolution_name = map[int32]string{
-		0: "RESOLUTION_UNSPECIFIED",
-		1: "RESOLUTION_MERGED",
-		2: "RESOLUTION_PURGED",
-	}
-	Resolution_value = map[string]int32{
-		"RESOLUTION_UNSPECIFIED": 0,
-		"RESOLUTION_MERGED":      1,
-		"RESOLUTION_PURGED":      2,
-	}
-)
-
-func (x Resolution) Enum() *Resolution {
-	p := new(Resolution)
-	*p = x
-	return p
-}
-
-func (x Resolution) String() string {
-	switch x {
-	case RESOLUTION_UNSPECIFIED:
-		return "Unspecified"
-	case RESOLUTION_MERGED:
-		return "Merged"
-	case RESOLUTION_PURGED:
-		return "Purged"
-	default:
-		return strconv.Itoa(int(x))
-	}
-
-}
-
-func (Resolution) Descriptor() protoreflect.EnumDescriptor {
-	return file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_enumTypes[0].Descriptor()
-}
-
-func (Resolution) Type() protoreflect.EnumType {
-	return &file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_enumTypes[0]
-}
-
-func (x Resolution) Number() protoreflect.EnumNumber {
-	return protoreflect.EnumNumber(x)
-}
-
-// Deprecated: Use Resolution.Descriptor instead.
-func (Resolution) EnumDescriptor() ([]byte, []int) {
-	return file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_rawDescGZIP(), []int{0}
-}
-
 // SegmentState contains the identity and storage budget of one DLQ segment.
 type SegmentState struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Queue whose entries are stored in this segment.
 	Queue *v1.HistoryDLQKey `protobuf:"bytes,1,opt,name=queue,proto3" json:"queue,omitempty"`
 	// Conservative retained-byte budget, including metadata and framework reserves.
-	RetainedBytes int64 `protobuf:"varint,4,opt,name=retained_bytes,json=retainedBytes,proto3" json:"retained_bytes,omitempty"`
+	RetainedBytes int64 `protobuf:"varint,2,opt,name=retained_bytes,json=retainedBytes,proto3" json:"retained_bytes,omitempty"`
 	// Smallest pending message ID, or -1 when the segment is empty.
-	MinMessageId  int64 `protobuf:"varint,6,opt,name=min_message_id,json=minMessageId,proto3" json:"min_message_id,omitempty"`
+	MinMessageId int64 `protobuf:"varint,3,opt,name=min_message_id,json=minMessageId,proto3" json:"min_message_id,omitempty"`
+	// Message ID assigned to the next entry.
+	NextMessageId int64 `protobuf:"varint,4,opt,name=next_message_id,json=nextMessageId,proto3" json:"next_message_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -148,112 +89,9 @@ func (x *SegmentState) GetMinMessageId() int64 {
 	return 0
 }
 
-// EntryTaskIdentity identifies an original persisted task.
-type EntryTaskIdentity struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// ID assigned when the original task was persisted.
-	TaskId int64 `protobuf:"varint,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
-	// Shard that persisted the original task. Task IDs are only unique within a shard.
-	SourceShardId int32 `protobuf:"varint,2,opt,name=source_shard_id,json=sourceShardId,proto3" json:"source_shard_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *EntryTaskIdentity) Reset() {
-	*x = EntryTaskIdentity{}
-	mi := &file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_msgTypes[1]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *EntryTaskIdentity) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*EntryTaskIdentity) ProtoMessage() {}
-
-func (x *EntryTaskIdentity) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_msgTypes[1]
+func (x *SegmentState) GetNextMessageId() int64 {
 	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use EntryTaskIdentity.ProtoReflect.Descriptor instead.
-func (*EntryTaskIdentity) Descriptor() ([]byte, []int) {
-	return file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_rawDescGZIP(), []int{1}
-}
-
-func (x *EntryTaskIdentity) GetTaskId() int64 {
-	if x != nil {
-		return x.TaskId
-	}
-	return 0
-}
-
-func (x *EntryTaskIdentity) GetSourceShardId() int32 {
-	if x != nil {
-		return x.SourceShardId
-	}
-	return 0
-}
-
-// EntryState contains metadata for one task in a DLQ segment.
-type EntryState struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Identity of the persisted task that this entry represents.
-	SourceTaskIdentity *EntryTaskIdentity `protobuf:"bytes,1,opt,name=source_task_identity,json=sourceTaskIdentity,proto3" json:"source_task_identity,omitempty"`
-	// Server-assigned numeric bound for operator requests; collisions are allowed.
-	MessageId     int64 `protobuf:"varint,2,opt,name=message_id,json=messageId,proto3" json:"message_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *EntryState) Reset() {
-	*x = EntryState{}
-	mi := &file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_msgTypes[2]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *EntryState) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*EntryState) ProtoMessage() {}
-
-func (x *EntryState) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_msgTypes[2]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use EntryState.ProtoReflect.Descriptor instead.
-func (*EntryState) Descriptor() ([]byte, []int) {
-	return file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_rawDescGZIP(), []int{2}
-}
-
-func (x *EntryState) GetSourceTaskIdentity() *EntryTaskIdentity {
-	if x != nil {
-		return x.SourceTaskIdentity
-	}
-	return nil
-}
-
-func (x *EntryState) GetMessageId() int64 {
-	if x != nil {
-		return x.MessageId
+		return x.NextMessageId
 	}
 	return 0
 }
@@ -261,8 +99,8 @@ func (x *EntryState) GetMessageId() int64 {
 // Entry stores one task in a DLQ segment.
 type Entry struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Metadata for the task.
-	State *EntryState `protobuf:"bytes,1,opt,name=state,proto3" json:"state,omitempty"`
+	// Unique, increasing ID within the segment.
+	MessageId int64 `protobuf:"varint,1,opt,name=message_id,json=messageId,proto3" json:"message_id,omitempty"`
 	// Task that failed processing.
 	Task          *v1.HistoryTask `protobuf:"bytes,2,opt,name=task,proto3" json:"task,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -271,7 +109,7 @@ type Entry struct {
 
 func (x *Entry) Reset() {
 	*x = Entry{}
-	mi := &file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_msgTypes[3]
+	mi := &file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -283,7 +121,7 @@ func (x *Entry) String() string {
 func (*Entry) ProtoMessage() {}
 
 func (x *Entry) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_msgTypes[3]
+	mi := &file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -296,14 +134,14 @@ func (x *Entry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Entry.ProtoReflect.Descriptor instead.
 func (*Entry) Descriptor() ([]byte, []int) {
-	return file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_rawDescGZIP(), []int{3}
+	return file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_rawDescGZIP(), []int{1}
 }
 
-func (x *Entry) GetState() *EntryState {
+func (x *Entry) GetMessageId() int64 {
 	if x != nil {
-		return x.State
+		return x.MessageId
 	}
-	return nil
+	return 0
 }
 
 func (x *Entry) GetTask() *v1.HistoryTask {
@@ -317,27 +155,16 @@ var File_temporal_server_chasm_lib_historydlq_proto_v1_message_proto protoreflec
 
 const file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_rawDesc = "" +
 	"\n" +
-	";temporal/server/chasm/lib/historydlq/proto/v1/message.proto\x12-temporal.server.chasm.lib.historydlq.proto.v1\x1a'temporal/server/api/common/v1/dlq.proto\"\x9f\x01\n" +
+	";temporal/server/chasm/lib/historydlq/proto/v1/message.proto\x12-temporal.server.chasm.lib.historydlq.proto.v1\x1a'temporal/server/api/common/v1/dlq.proto\"\xc7\x01\n" +
 	"\fSegmentState\x12B\n" +
 	"\x05queue\x18\x01 \x01(\v2,.temporal.server.api.common.v1.HistoryDLQKeyR\x05queue\x12%\n" +
-	"\x0eretained_bytes\x18\x04 \x01(\x03R\rretainedBytes\x12$\n" +
-	"\x0emin_message_id\x18\x06 \x01(\x03R\fminMessageId\"T\n" +
-	"\x11EntryTaskIdentity\x12\x17\n" +
-	"\atask_id\x18\x01 \x01(\x03R\x06taskId\x12&\n" +
-	"\x0fsource_shard_id\x18\x02 \x01(\x05R\rsourceShardId\"\x9f\x01\n" +
+	"\x0eretained_bytes\x18\x02 \x01(\x03R\rretainedBytes\x12$\n" +
+	"\x0emin_message_id\x18\x03 \x01(\x03R\fminMessageId\x12&\n" +
+	"\x0fnext_message_id\x18\x04 \x01(\x03R\rnextMessageId\"f\n" +
+	"\x05Entry\x12\x1d\n" +
 	"\n" +
-	"EntryState\x12r\n" +
-	"\x14source_task_identity\x18\x01 \x01(\v2@.temporal.server.chasm.lib.historydlq.proto.v1.EntryTaskIdentityR\x12sourceTaskIdentity\x12\x1d\n" +
-	"\n" +
-	"message_id\x18\x02 \x01(\x03R\tmessageId\"\x98\x01\n" +
-	"\x05Entry\x12O\n" +
-	"\x05state\x18\x01 \x01(\v29.temporal.server.chasm.lib.historydlq.proto.v1.EntryStateR\x05state\x12>\n" +
-	"\x04task\x18\x02 \x01(\v2*.temporal.server.api.common.v1.HistoryTaskR\x04task*V\n" +
-	"\n" +
-	"Resolution\x12\x1a\n" +
-	"\x16RESOLUTION_UNSPECIFIED\x10\x00\x12\x15\n" +
-	"\x11RESOLUTION_MERGED\x10\x01\x12\x15\n" +
-	"\x11RESOLUTION_PURGED\x10\x02BJZHgo.temporal.io/server/chasm/lib/historydlq/gen/historydlqpb;historydlqpbb\x06proto3"
+	"message_id\x18\x01 \x01(\x03R\tmessageId\x12>\n" +
+	"\x04task\x18\x02 \x01(\v2*.temporal.server.api.common.v1.HistoryTaskR\x04taskBJZHgo.temporal.io/server/chasm/lib/historydlq/gen/historydlqpb;historydlqpbb\x06proto3"
 
 var (
 	file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_rawDescOnce sync.Once
@@ -351,27 +178,21 @@ func file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_rawDescGZI
 	return file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_rawDescData
 }
 
-var file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
 var file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_goTypes = []any{
-	(Resolution)(0),           // 0: temporal.server.chasm.lib.historydlq.proto.v1.Resolution
-	(*SegmentState)(nil),      // 1: temporal.server.chasm.lib.historydlq.proto.v1.SegmentState
-	(*EntryTaskIdentity)(nil), // 2: temporal.server.chasm.lib.historydlq.proto.v1.EntryTaskIdentity
-	(*EntryState)(nil),        // 3: temporal.server.chasm.lib.historydlq.proto.v1.EntryState
-	(*Entry)(nil),             // 4: temporal.server.chasm.lib.historydlq.proto.v1.Entry
-	(*v1.HistoryDLQKey)(nil),  // 5: temporal.server.api.common.v1.HistoryDLQKey
-	(*v1.HistoryTask)(nil),    // 6: temporal.server.api.common.v1.HistoryTask
+	(*SegmentState)(nil),     // 0: temporal.server.chasm.lib.historydlq.proto.v1.SegmentState
+	(*Entry)(nil),            // 1: temporal.server.chasm.lib.historydlq.proto.v1.Entry
+	(*v1.HistoryDLQKey)(nil), // 2: temporal.server.api.common.v1.HistoryDLQKey
+	(*v1.HistoryTask)(nil),   // 3: temporal.server.api.common.v1.HistoryTask
 }
 var file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_depIdxs = []int32{
-	5, // 0: temporal.server.chasm.lib.historydlq.proto.v1.SegmentState.queue:type_name -> temporal.server.api.common.v1.HistoryDLQKey
-	2, // 1: temporal.server.chasm.lib.historydlq.proto.v1.EntryState.source_task_identity:type_name -> temporal.server.chasm.lib.historydlq.proto.v1.EntryTaskIdentity
-	3, // 2: temporal.server.chasm.lib.historydlq.proto.v1.Entry.state:type_name -> temporal.server.chasm.lib.historydlq.proto.v1.EntryState
-	6, // 3: temporal.server.chasm.lib.historydlq.proto.v1.Entry.task:type_name -> temporal.server.api.common.v1.HistoryTask
-	4, // [4:4] is the sub-list for method output_type
-	4, // [4:4] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	2, // 0: temporal.server.chasm.lib.historydlq.proto.v1.SegmentState.queue:type_name -> temporal.server.api.common.v1.HistoryDLQKey
+	3, // 1: temporal.server.chasm.lib.historydlq.proto.v1.Entry.task:type_name -> temporal.server.api.common.v1.HistoryTask
+	2, // [2:2] is the sub-list for method output_type
+	2, // [2:2] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_init() }
@@ -384,14 +205,13 @@ func file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_rawDesc), len(file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   4,
+			NumEnums:      0,
+			NumMessages:   2,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_goTypes,
 		DependencyIndexes: file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_depIdxs,
-		EnumInfos:         file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_enumTypes,
 		MessageInfos:      file_temporal_server_chasm_lib_historydlq_proto_v1_message_proto_msgTypes,
 	}.Build()
 	File_temporal_server_chasm_lib_historydlq_proto_v1_message_proto = out.File
