@@ -1,7 +1,9 @@
 package queues
 
 import (
+	"fmt"
 	"math/rand"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 	"go.temporal.io/server/common/clock"
+	"go.temporal.io/server/common/definition"
 	"go.temporal.io/server/common/log"
 	"go.temporal.io/server/common/metrics"
 	ctasks "go.temporal.io/server/common/tasks"
@@ -280,4 +283,113 @@ func (s *rescheudulerSuite) TestForceReschedule_ScheduledTask() {
 	s.rescheduler.Reschedule(namespaceID)
 	taskWG.Wait()
 	s.Equal(1, s.rescheduler.Len())
+}
+
+// benchExecutable is a minimal Executable for benchmarks, which avoids mock bookkeeping skewing
+// allocation counts. Only the methods the rescheduler calls are implemented.
+type benchExecutable struct {
+	Executable
+	task tasks.Task
+}
+
+func (e *benchExecutable) GetTask() tasks.Task          { return e.task }
+func (e *benchExecutable) GetNamespaceID() string       { return e.task.GetNamespaceID() }
+func (e *benchExecutable) GetPriority() ctasks.Priority { return ctasks.PriorityLow }
+func (e *benchExecutable) State() ctasks.State          { return ctasks.TaskStatePending }
+func (e *benchExecutable) SetScheduledTime(time.Time)   {}
+
+// benchScheduler accepts every task, and keys rescheduler lines like the outbound queue does.
+type benchScheduler struct {
+	Scheduler
+}
+
+func (benchScheduler) TrySubmit(Executable) bool { return true }
+func (benchScheduler) TaskChannelKeyFn() TaskChannelKeyFn {
+	return func(e Executable) TaskChannelKey {
+		return TaskChannelKey{NamespaceID: e.GetNamespaceID(), Priority: e.GetPriority()}
+	}
+}
+
+// newBenchExecutables returns n executables in one namespace, spread round-robin over numGroups
+// outbound destinations.
+func newBenchExecutables(n, numGroups int) []Executable {
+	executables := make([]Executable, n)
+	for i := range executables {
+		executables[i] = &benchExecutable{task: &tasks.ChasmTask{
+			WorkflowKey: definition.NewWorkflowKey("namespace-id", "workflow-id", "run-id"),
+			Destination: fmt.Sprintf("destination-%d", i%numGroups),
+			TaskID:      int64(i),
+		}}
+	}
+	return executables
+}
+
+// reschedulerGroupKeyOptions are the rescheduler configurations benchmarked.
+var reschedulerGroupKeyOptions = []struct {
+	name string
+}{
+	{name: "NoGroupKey"},
+}
+
+// BenchmarkReschedulerAddAndDrain measures adding a task to the rescheduler, amortized with
+// submitting it again: tasks are added in batches of 1024, then all are drained.
+func BenchmarkReschedulerAddAndDrain(b *testing.B) {
+	const batchSize = 1024
+	for _, numGroups := range []int{1, 100} {
+		for _, cfg := range reschedulerGroupKeyOptions {
+			b.Run(fmt.Sprintf("groups=%d/%s", numGroups, cfg.name), func(b *testing.B) {
+				timeSource := clock.NewEventTimeSource()
+				timeSource.Update(time.Now())
+				rescheduler := NewRescheduler(
+					benchScheduler{}, timeSource, log.NewNoopLogger(), metrics.NoopMetricsHandler, nil,
+				)
+				executables := newBenchExecutables(batchSize, numGroups)
+				b.ReportAllocs()
+				i := 0
+				for b.Loop() {
+					rescheduler.Add(executables[i], timeSource.Now(), ThrottleKey{})
+					i++
+					if i == batchSize {
+						rescheduler.reschedule()
+						i = 0
+					}
+				}
+			})
+		}
+	}
+}
+
+// BenchmarkReschedulerRetainedHeap measures the live heap the rescheduler holds per waiting task,
+// with 10k tasks waiting, spread over numGroups destinations. The executables themselves are
+// allocated before measuring, so they're not counted.
+func BenchmarkReschedulerRetainedHeap(b *testing.B) {
+	const numTasks = 10_000
+	for _, numGroups := range []int{1, 100, 10_000} {
+		for _, cfg := range reschedulerGroupKeyOptions {
+			b.Run(fmt.Sprintf("groups=%d/%s", numGroups, cfg.name), func(b *testing.B) {
+				var bytesPerTask float64
+				for b.Loop() {
+					timeSource := clock.NewEventTimeSource()
+					timeSource.Update(time.Now())
+					executables := newBenchExecutables(numTasks, numGroups)
+					var before, after runtime.MemStats
+					runtime.GC() //nolint:revive // live heap is only measurable right after a collection
+					runtime.ReadMemStats(&before)
+					rescheduler := NewRescheduler(
+						benchScheduler{}, timeSource, log.NewNoopLogger(), metrics.NoopMetricsHandler, nil,
+					)
+					for _, e := range executables {
+						// Not due yet, so nothing is submitted.
+						rescheduler.Add(e, timeSource.Now().Add(time.Hour), ThrottleKey{})
+					}
+					runtime.GC() //nolint:revive // live heap is only measurable right after a collection
+					runtime.ReadMemStats(&after)
+					bytesPerTask += float64(int64(after.HeapAlloc)-int64(before.HeapAlloc)) / numTasks
+					runtime.KeepAlive(rescheduler)
+					runtime.KeepAlive(executables)
+				}
+				b.ReportMetric(bytesPerTask/float64(b.N), "retained-B/task")
+			})
+		}
+	}
 }

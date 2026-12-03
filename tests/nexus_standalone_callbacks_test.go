@@ -3,6 +3,8 @@ package tests
 import (
 	"context"
 	"io"
+	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,11 +17,13 @@ import (
 	nexuspb "go.temporal.io/api/nexus/v1"
 	nexusoperationpb "go.temporal.io/api/nexusoperation/v1"
 	"go.temporal.io/api/serviceerror"
+	taskqueuepb "go.temporal.io/api/taskqueue/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/server/chasm/lib/callback"
 	"go.temporal.io/server/chasm/lib/nexusoperation"
 	"go.temporal.io/server/common/callbacks"
 	"go.temporal.io/server/common/dynamicconfig"
+	"go.temporal.io/server/common/namespace"
 	commonnexus "go.temporal.io/server/common/nexus"
 	"go.temporal.io/server/common/nexus/nexustest"
 	"go.temporal.io/server/common/testing/await"
@@ -599,6 +603,169 @@ func (s *NexusStandaloneCallbacksTestSuite) TestCompletionCallbacks() {
 			[]*commonpb.Link{firstLink, secondLink},
 			descResp.GetInfo().GetLinks())
 	})
+}
+
+// TestBreakerBlockedCallbacksDelayHealthyCallbacks reproduces a bug-bash finding: while the outbound
+// queue's circuit breaker is blocking NexusHandler callbacks to a task queue nobody polls, healthy
+// NexusHandler callbacks from the same namespace are delivered much more slowly. A namespace with no
+// blocked callbacks serves as a control.
+//
+// It takes several seconds on a dedicated cluster, so it only runs with OUTBOUND_BREAKER_REPRO=1.
+func (s *NexusStandaloneCallbacksTestSuite) TestBreakerBlockedCallbacksDelayHealthyCallbacks() {
+	if os.Getenv("OUTBOUND_BREAKER_REPRO") != "1" {
+		s.T().Skip("set OUTBOUND_BREAKER_REPRO=1 to run")
+	}
+	const (
+		numHealthy = 200
+		numBlocked = 200
+	)
+	unpolledTQ := testcore.RandomizeStr("unpolled")
+	env := newNexusTestEnv(s.T(), true,
+		// One shard, so every execution in the test shares a single outbound queue.
+		testcore.WithHistoryShardCount(1),
+		testcore.WithDynamicConfig(dynamicconfig.EnableChasm, true),
+		testcore.WithDynamicConfig(nexusoperation.Enabled, true),
+		testcore.WithDynamicConfig(nexusoperation.EnabledCallbackKinds,
+			[]callbacks.Kind{callbacks.KindNexus, callbacks.KindNexusHandler}),
+		// Once open, the circuit breaker stays open for the rest of the test.
+		testcore.WithDynamicConfig(dynamicconfig.OutboundQueueCircuitBreakerSettings, map[string]any{"Timeout": "1h"}),
+		// Smaller per-destination groups, so a few hundred callbacks are enough to fill them.
+		testcore.WithDynamicConfig(dynamicconfig.OutboundQueueGroupLimiterConcurrency, 10),
+		testcore.WithDynamicConfig(dynamicconfig.OutboundQueueGroupLimiterBufferSize, 10),
+	)
+	// Dispatches to the unpolled task queue time out quickly, so its circuit breaker trips early.
+	env.OverrideDynamicConfig(callback.RequestTimeout, []dynamicconfig.ConstrainedValue{{
+		Constraints: dynamicconfig.Constraints{Destination: "nexus-handler://" + unpolledTQ},
+		Value:       2 * time.Second,
+	}})
+	ctx := s.Context()
+	endpointName := env.createSyncSuccessEndpoint(ctx, s.T(), "operation-result")
+
+	otherNS := namespace.Name(testcore.RandomizeStr("other-" + s.T().Name()))
+	_, err := env.RegisterNamespace(ctx, otherNS, 1, enumspb.ARCHIVAL_STATE_DISABLED, "", "")
+	s.NoError(err)
+
+	// startOperationWithCallbacks starts a standalone Nexus operation, which completes synchronously
+	// and fires one NexusHandler callback per entry in taskQueues.
+	startOperationWithCallbacks := func(ns namespace.Name, taskQueues []string) {
+		cbs := make([]*commonpb.Callback, len(taskQueues))
+		for i, tq := range taskQueues {
+			cbs[i] = &commonpb.Callback{Variant: &commonpb.Callback_NexusHandler_{
+				NexusHandler: &commonpb.Callback_NexusHandler{
+					TaskQueueName: tq,
+					Service:       "test-service",
+					Operation:     "OnComplete",
+				},
+			}}
+		}
+		_, err := env.startNexusOperation(ctx, &workflowservice.StartNexusOperationExecutionRequest{
+			Namespace:           ns.String(),
+			OperationId:         uuid.NewString(),
+			RequestId:           uuid.NewString(),
+			Endpoint:            endpointName,
+			CompletionCallbacks: cbs,
+		})
+		s.NoError(err)
+	}
+	repeat := func(tq string, n int) []string {
+		tqs := make([]string, n)
+		for i := range tqs {
+			tqs[i] = tq
+		}
+		return tqs
+	}
+
+	// The bug-bash scenario: one operation whose callbacks go both to a task queue nobody polls (so
+	// its circuit breaker trips) and to a healthy one. At the same time, an operation in another
+	// namespace with only healthy callbacks provides the baseline, under the same load.
+	healthyTQ := testcore.RandomizeStr("healthy")
+	otherNSTQ := testcore.RandomizeStr("healthy-other-ns")
+	healthyDone := pollNexusHandlerCallbacks(ctx, s.T(), env, env.Namespace(), healthyTQ)
+	otherNSDone := pollNexusHandlerCallbacks(ctx, s.T(), env, otherNS, otherNSTQ)
+	start := time.Now()
+	startOperationWithCallbacks(env.Namespace(),
+		append(repeat(unpolledTQ, numBlocked), repeat(healthyTQ, numHealthy)...))
+	startOperationWithCallbacks(otherNS, repeat(otherNSTQ, numHealthy))
+
+	var sameNS, otherNSElapsed time.Duration
+	var wg sync.WaitGroup
+	wg.Go(func() { sameNS = awaitNexusHandlerCallbacks(ctx, s.T(), healthyDone, numHealthy, start) })
+	wg.Go(func() { otherNSElapsed = awaitNexusHandlerCallbacks(ctx, s.T(), otherNSDone, numHealthy, start) })
+	wg.Wait()
+
+	s.T().Logf("%d healthy callbacks delivered: alongside %d blocked in the same namespace in %v, in another namespace in %v",
+		numHealthy, numBlocked, sameNS, otherNSElapsed)
+	// Healthy callbacks should not be slowed by breaker-blocked ones, even in the same namespace.
+	s.LessOrEqual(sameNS, 2*otherNSElapsed+2*time.Second,
+		"breaker-blocked callbacks delayed healthy callbacks in the same namespace")
+}
+
+// pollNexusHandlerCallbacks runs pollers on taskQueue in namespace ns that complete every NexusHandler
+// callback they receive, and sends on the returned channel once per callback delivered.
+func pollNexusHandlerCallbacks(
+	ctx context.Context,
+	t *testing.T,
+	env *NexusTestEnv,
+	ns namespace.Name,
+	taskQueue string,
+) <-chan struct{} {
+	const numPollers = 10
+	delivered := make(chan struct{}, 10_000)
+	for range numPollers {
+		go func() {
+			for ctx.Err() == nil {
+				res, err := env.FrontendClient().PollNexusTaskQueue(ctx, &workflowservice.PollNexusTaskQueueRequest{
+					Namespace: ns.String(),
+					Identity:  uuid.NewString(),
+					TaskQueue: &taskqueuepb.TaskQueue{Name: taskQueue, Kind: enumspb.TASK_QUEUE_KIND_NORMAL},
+				})
+				if err != nil || res.GetTaskToken() == nil {
+					continue
+				}
+				_, err = env.FrontendClient().RespondNexusTaskCompleted(ctx, &workflowservice.RespondNexusTaskCompletedRequest{
+					Namespace: ns.String(),
+					Identity:  uuid.NewString(),
+					TaskToken: res.GetTaskToken(),
+					Response: &nexuspb.Response{Variant: &nexuspb.Response_StartOperation{
+						StartOperation: &nexuspb.StartOperationResponse{
+							Variant: &nexuspb.StartOperationResponse_SyncSuccess{
+								SyncSuccess: &nexuspb.StartOperationResponse_Sync{},
+							},
+						},
+					}},
+				})
+				if err != nil {
+					if ctx.Err() == nil {
+						t.Logf("failed to respond to Nexus task: %v", err)
+					}
+					continue
+				}
+				delivered <- struct{}{}
+			}
+		}()
+	}
+	return delivered
+}
+
+// awaitNexusHandlerCallbacks waits for n deliveries on delivered and returns the time since start.
+func awaitNexusHandlerCallbacks(
+	ctx context.Context,
+	t *testing.T,
+	delivered <-chan struct{},
+	n int,
+	start time.Time,
+) time.Duration {
+	timeout := time.After(3 * time.Minute)
+	for i := range n {
+		select {
+		case <-delivered:
+		case <-timeout:
+			require.FailNow(t, "timed out waiting for callbacks", "%d of %d delivered", i, n)
+		case <-ctx.Done():
+			require.FailNow(t, "context done waiting for callbacks", "%d of %d delivered", i, n)
+		}
+	}
+	return time.Since(start)
 }
 
 // TestCallbacksDisabled confirms that an empty nexusoperation.enabledCallbackKinds gates the whole

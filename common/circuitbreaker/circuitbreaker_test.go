@@ -51,3 +51,37 @@ func TestDynamicSettings(t *testing.T) {
 	cb3 := tscb.cb.Load()
 	s.NotEqual(cb3, cb2)
 }
+
+// BenchmarkAllowOpenBreaker measures Allow on an open breaker: the cost of each rejection.
+func BenchmarkAllowOpenBreaker(b *testing.B) {
+	tscb := NewTwoStepCircuitBreakerWithDynamicSettings(Settings{})
+	tscb.UpdateSettings(dynamicconfig.CircuitBreakerSettings{Timeout: time.Hour})
+	for range 6 {
+		done, err := tscb.Allow()
+		if err != nil {
+			b.Fatal(err)
+		}
+		done(false)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := tscb.Allow(); err == nil {
+			b.Fatal("expected the breaker to be open")
+		}
+	}
+}
+
+// BenchmarkAllowClosedBreaker measures Allow and done on a closed breaker: the cost per request
+// while the destination is healthy.
+func BenchmarkAllowClosedBreaker(b *testing.B) {
+	tscb := NewTwoStepCircuitBreakerWithDynamicSettings(Settings{})
+	tscb.UpdateSettings(dynamicconfig.CircuitBreakerSettings{})
+	b.ReportAllocs()
+	for b.Loop() {
+		done, err := tscb.Allow()
+		if err != nil {
+			b.Fatal(err)
+		}
+		done(true)
+	}
+}
