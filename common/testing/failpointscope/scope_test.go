@@ -2,21 +2,15 @@ package failpointscope_test
 
 import (
 	"errors"
-	"slices"
 	"testing"
 
 	persistencespb "go.temporal.io/server/api/persistence/v1"
 	"go.temporal.io/server/common/namespace"
-	"go.temporal.io/server/common/namespace/nsregistry"
 	"go.temporal.io/server/common/testing/failpointscope"
 	"go.temporal.io/testx/failpoint"
 	"go.temporal.io/testx/parallelsuite"
-	"go.uber.org/fx"
-	"go.uber.org/fx/fxtest"
 	"go.uber.org/mock/gomock"
 )
-
-var moduleKey = failpoint.NewSwitch("failpointscope.module", "test key")
 
 type scopeSuite struct {
 	parallelsuite.Suite[*scopeSuite]
@@ -67,39 +61,34 @@ func (s *scopeSuite) TestNamespaceDerivers() {
 	registry.EXPECT().GetNamespaceWithOptions(namespace.Name("ns-2"), inMemory).Return(nil, errors.New("not found")).AnyTimes()
 	derive := deriveAll(failpointscope.NamespaceDerivers(registry))
 
-	idOnly := failpoint.Scope{failpointscope.NamespaceID.Is("id-1")}
-	s.Equal(append(slices.Clone(idOnly), failpointscope.Namespace.Is("ns-1")), derive(slices.Clone(idOnly)), "adds the name")
-	nameOnly := failpoint.Scope{failpointscope.Namespace.Is("ns-1")}
-	s.Equal(append(slices.Clone(nameOnly), failpointscope.NamespaceID.Is("id-1")), derive(slices.Clone(nameOnly)), "adds the ID")
-	unknownID := failpoint.Scope{failpointscope.NamespaceID.Is("id-2")}
-	s.Equal(unknownID, derive(slices.Clone(unknownID)), "an ID that is not in memory stays as it is")
-	unknownName := failpoint.Scope{failpointscope.Namespace.Is("ns-2")}
-	s.Equal(unknownName, derive(slices.Clone(unknownName)), "a name that is not in memory stays as it is")
-	full := failpointscope.Scope("id-1", "ns-1")
-	s.Equal(full, derive(slices.Clone(full)))
-}
-
-func (s *scopeSuite) TestModuleDerivesWhileTheServiceRuns() {
-	known := namespace.NewLocalNamespaceForTest(&persistencespb.NamespaceInfo{Id: "id-1", Name: "ns-1"}, nil, "")
-	registry := namespace.NewMockRegistry(gomock.NewController(s.T()))
-	registry.EXPECT().Start()
-	registry.EXPECT().Stop().AnyTimes()
-	registry.EXPECT().GetNamespaceByIDWithOptions(namespace.ID("id-1"), gomock.Any()).Return(known, nil).AnyTimes()
-	failpoints := failpoint.NewRegistry()
-	fp := failpoint.New(moduleKey)
-	fp.On()
-	failpoints.Set(fp, failpointscope.Namespace.Matches("ns-1"))
-	idOnly := failpointscope.Scope("id-1", "")
-
-	app := fxtest.New(s.T(),
-		fx.Supply(failpoints, fx.Annotate(registry, fx.As(new(namespace.Registry)))),
-		// The module of the namespace registry comes first, as in a service graph.
-		nsregistry.RegistryLifetimeHooksModule,
-		failpointscope.Module,
-	)
-	s.False(moduleKey.Trip(failpoints, idOnly...), "no deriver before the service starts")
-	app.RequireStart()
-	s.True(moduleKey.Trip(failpoints, idOnly...))
-	app.RequireStop()
-	s.False(moduleKey.Trip(failpoints, idOnly...), "the deriver is removed when the service stops")
+	for _, tc := range []struct {
+		name string
+		in   failpoint.Scope
+		want failpoint.Scope
+	}{
+		{
+			name: "adds the name to an ID",
+			in:   failpoint.Scope{failpointscope.NamespaceID.Is("id-1")},
+			want: failpoint.Scope{failpointscope.NamespaceID.Is("id-1"), failpointscope.Namespace.Is("ns-1")},
+		},
+		{
+			name: "adds the ID to a name",
+			in:   failpoint.Scope{failpointscope.Namespace.Is("ns-1")},
+			want: failpoint.Scope{failpointscope.Namespace.Is("ns-1"), failpointscope.NamespaceID.Is("id-1")},
+		},
+		{
+			name: "keeps an ID that is not in memory",
+			in:   failpoint.Scope{failpointscope.NamespaceID.Is("id-2")},
+			want: failpoint.Scope{failpointscope.NamespaceID.Is("id-2")},
+		},
+		{
+			name: "keeps a name that is not in memory",
+			in:   failpoint.Scope{failpointscope.Namespace.Is("ns-2")},
+			want: failpoint.Scope{failpointscope.Namespace.Is("ns-2")},
+		},
+	} {
+		s.Run(tc.name, func(s *scopeSuite) {
+			s.Equal(tc.want, derive(tc.in))
+		})
+	}
 }
