@@ -21,8 +21,7 @@ var (
 // the ID, through the namespace cache.
 var RuleDimensions = map[string]failpoint.Dimension{"namespace": Namespace}
 
-// Module adds the namespace derivers to the failpoint registry, if the server has one, from the start of
-// the service to its stop, so a service that stops doesn't take the derivers of another with it.
+// Module adds the namespace derivers to the failpoint registry.
 var Module = fx.Invoke(addNamespaceDerivers)
 
 // Scope returns the scope of an execution in a namespace. A call site that doesn't know the ID or
