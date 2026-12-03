@@ -1082,6 +1082,25 @@ func (e *CircuitBreakerExecutable) Execute() error {
 		metrics.CircuitBreakerExecutableBlocked.With(e.metricsHandler).Record(1)
 		// Return a resource exhausted error to ensure that this task is retried less aggressively
 		// and does not go to the DLQ.
+		//
+		// TODO: Consider holding rejected tasks until the breaker goes half-open. Today they're
+		// retried on the generic resource exhausted backoff (one immediate resubmit, then 3s * 1.5^n
+		// up to 5m), which has nothing to do with the breaker's Timeout, so they keep coming back
+		// to be rejected again. The breaker check itself is cheap (~30ns), but each rejected attempt
+		// goes through the rescheduler, the scheduler, and the group's rate limiter and a worker,
+		// which is ~170us of CPU. Rejections run at the blocked group's rate limit (maxTaskRPS,
+		// 100/s by default, per host), so that's ~1.7% of a core per host per blocked destination,
+		// for as long as the breaker is open (see BenchmarkOutboundQueue_BlockedDestinationSteadyState).
+		// Since the rescheduler keys its lines by group, these retries no longer delay other
+		// destinations; this is about efficiency only. Options:
+		//   - gobreaker v1 keeps the open state's expiry private, but the circuitbreaker wrapper can
+		//     record it in OnStateChange (now + Timeout) and return it with the rejection, so that
+		//     backoffDuration and shouldResubmitOnNack wait until then (plus jitter for the herd
+		//     the half-open breaker will mostly reject with gobreaker.ErrTooManyRequests).
+		//   - Check the breaker before the group's rate limiter, so rejections don't wait for, or
+		//     spend, rate limiter tokens and workers.
+		//   - Don't grow resourceExhaustedCount on breaker rejections: after a long outage it pushes
+		//     the generic backoff to its 5m cap, delaying delivery after the destination recovers.
 		return fmt.Errorf(
 			"%w: %w",
 			&serviceerror.ResourceExhausted{

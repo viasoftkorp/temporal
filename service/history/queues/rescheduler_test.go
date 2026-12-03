@@ -189,6 +189,67 @@ func (s *rescheudulerSuite) TestReschedule_TaskChanFull() {
 	s.Equal(numExecutable-numSubmitted, s.rescheduler.Len())
 }
 
+func (s *rescheudulerSuite) TestReschedule_TaskChanFull_GroupKeyFn() {
+	for _, tc := range []struct {
+		name            string
+		opts            []ReschedulerOption
+		expectSubmitted []string
+		expectRemaining int
+	}{
+		{
+			// Without a group key, both tasks share one line, and the refused task stops it.
+			name:            "WithoutGroupKey",
+			expectSubmitted: []string{"full-group"},
+			expectRemaining: 2,
+		},
+		{
+			// With a group key, the refused task only stops its own group's line.
+			name: "WithGroupKey",
+			opts: []ReschedulerOption{WithReschedulerGroupKeyFn(func(e Executable) any {
+				return e.GetTask().GetWorkflowID()
+			})},
+			expectSubmitted: []string{"full-group", "open-group"},
+			expectRemaining: 1,
+		},
+	} {
+		s.Run(tc.name, func() {
+			rescheduler := NewRescheduler(
+				s.mockScheduler,
+				s.timeSource,
+				log.NewTestLogger(),
+				metrics.NoopMetricsHandler,
+				nil,
+				tc.opts...,
+			)
+			now := time.Now()
+			s.timeSource.Update(now)
+
+			// Both tasks have the same TaskChannelKey. The one in the full group is due first.
+			for i, group := range []string{"full-group", "open-group"} {
+				mockTask := NewMockExecutable(s.controller)
+				mockTask.EXPECT().GetTask().Return(&tasks.ChasmTask{
+					WorkflowKey: definition.NewWorkflowKey("namespace-id", group, "run-id"),
+				}).AnyTimes()
+				mockTask.EXPECT().SetScheduledTime(gomock.Any()).AnyTimes()
+				mockTask.EXPECT().State().Return(ctasks.TaskStatePending).AnyTimes()
+				rescheduler.Add(mockTask, now.Add(time.Duration(i)*time.Second), ThrottleKey{})
+			}
+
+			var submitted []string
+			s.mockScheduler.EXPECT().TrySubmit(gomock.Any()).DoAndReturn(func(e Executable) bool {
+				group := e.GetTask().GetWorkflowID()
+				submitted = append(submitted, group)
+				return group != "full-group"
+			}).Times(len(tc.expectSubmitted))
+
+			s.timeSource.Update(now.Add(time.Minute))
+			rescheduler.reschedule()
+			s.ElementsMatch(tc.expectSubmitted, submitted)
+			s.Equal(tc.expectRemaining, rescheduler.Len())
+		})
+	}
+}
+
 func (s *rescheudulerSuite) TestReschedule_DropCancelled() {
 	now := time.Now()
 	s.timeSource.Update(now)
@@ -324,11 +385,16 @@ func newBenchExecutables(n, numGroups int) []Executable {
 	return executables
 }
 
-// reschedulerGroupKeyOptions are the rescheduler configurations benchmarked.
+// reschedulerGroupKeyOptions are the rescheduler configurations benchmarked: without a group key,
+// as for every queue before group keys, and with the outbound queue's group key.
 var reschedulerGroupKeyOptions = []struct {
 	name string
+	opts []ReschedulerOption
 }{
 	{name: "NoGroupKey"},
+	{name: "OutboundGroupKey", opts: []ReschedulerOption{WithReschedulerGroupKeyFn(func(e Executable) any {
+		return GrouperStateMachineNamespaceIDAndDestination{}.KeyTyped(e.GetTask())
+	})}},
 }
 
 // BenchmarkReschedulerAddAndDrain measures adding a task to the rescheduler, amortized with
@@ -341,7 +407,7 @@ func BenchmarkReschedulerAddAndDrain(b *testing.B) {
 				timeSource := clock.NewEventTimeSource()
 				timeSource.Update(time.Now())
 				rescheduler := NewRescheduler(
-					benchScheduler{}, timeSource, log.NewNoopLogger(), metrics.NoopMetricsHandler, nil,
+					benchScheduler{}, timeSource, log.NewNoopLogger(), metrics.NoopMetricsHandler, nil, cfg.opts...,
 				)
 				executables := newBenchExecutables(batchSize, numGroups)
 				b.ReportAllocs()
@@ -376,7 +442,7 @@ func BenchmarkReschedulerRetainedHeap(b *testing.B) {
 					runtime.GC() //nolint:revive // live heap is only measurable right after a collection
 					runtime.ReadMemStats(&before)
 					rescheduler := NewRescheduler(
-						benchScheduler{}, timeSource, log.NewNoopLogger(), metrics.NoopMetricsHandler, nil,
+						benchScheduler{}, timeSource, log.NewNoopLogger(), metrics.NoopMetricsHandler, nil, cfg.opts...,
 					)
 					for _, e := range executables {
 						// Not due yet, so nothing is submitted.

@@ -54,11 +54,20 @@ type (
 		rescheduleTime time.Time
 	}
 
-	// The zero ThrottleKey marks work that is not governed by the controller.
+	// reschedulerKey identifies one line of waiting tasks. Each line is drained in rescheduleTime
+	// order, and draining stops at the first task the scheduler refuses, on the assumption that
+	// every later task in the line would be refused too. The key must therefore be at least as fine
+	// as the unit the scheduler refuses in. The zero ThrottleKey marks work that is not governed by
+	// the controller.
 	reschedulerKey struct {
 		TaskChannelKey
 		Throttle ThrottleKey
+		// Group is the key returned by the GroupKeyFn passed to WithReschedulerGroupKeyFn, or nil.
+		Group any
 	}
+
+	// ReschedulerOption configures optional Rescheduler behavior.
+	ReschedulerOption func(*reschedulerImpl)
 
 	reschedulerImpl struct {
 		scheduler      Scheduler
@@ -73,6 +82,7 @@ type (
 
 		timerGate        timer.Gate
 		taskChannelKeyFn TaskChannelKeyFn
+		groupKeyFn       func(Executable) any
 
 		sync.Mutex
 		pqMap          map[reschedulerKey]collection.Queue[rescheduledExecuable]
@@ -86,8 +96,9 @@ func NewRescheduler(
 	logger log.Logger,
 	metricsHandler metrics.Handler,
 	throttleState *ThrottleState,
+	opts ...ReschedulerOption,
 ) *reschedulerImpl {
-	return &reschedulerImpl{
+	r := &reschedulerImpl{
 		scheduler:      scheduler,
 		timeSource:     timeSource,
 		logger:         logger,
@@ -101,6 +112,23 @@ func NewRescheduler(
 		taskChannelKeyFn: scheduler.TaskChannelKeyFn(),
 
 		pqMap: make(map[reschedulerKey]collection.Queue[rescheduledExecuable]),
+	}
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r
+}
+
+// WithReschedulerGroupKeyFn splits each (namespace, priority) line of waiting tasks further, by the
+// key fn returns for a task. Use it when the scheduler accepts or refuses tasks per group, at a
+// finer grain than TaskChannelKey: otherwise a task whose group is full stops its whole line, and
+// holds back tasks of other groups that would have been accepted.
+//
+// fn should return the same key the scheduler groups tasks by, and its values must be comparable,
+// as they are used as map keys.
+func WithReschedulerGroupKeyFn(fn func(Executable) any) ReschedulerOption {
+	return func(r *reschedulerImpl) {
+		r.groupKeyFn = fn
 	}
 }
 
@@ -136,6 +164,9 @@ func (r *reschedulerImpl) Add(
 	throttleKey ThrottleKey,
 ) {
 	key := reschedulerKey{TaskChannelKey: r.taskChannelKeyFn(executable), Throttle: throttleKey}
+	if r.groupKeyFn != nil {
+		key.Group = r.groupKeyFn(executable)
+	}
 
 	r.Lock()
 	pq := r.getOrCreateClassLocked(key)
