@@ -8350,9 +8350,9 @@ func (ms *MutableStateImpl) closeTransaction(
 	if err := ms.chasmTree.PrepareCloseTransaction(ctx); err != nil {
 		return closeTransactionResult{}, err
 	}
-	chasmPrepared := true
+	chasmClosePending := true
 	defer func() {
-		if chasmPrepared {
+		if chasmClosePending {
 			ms.chasmTree.AbortCloseTransaction()
 		}
 	}()
@@ -8382,7 +8382,7 @@ func (ms *MutableStateImpl) closeTransaction(
 
 	// Finish CHASM tasks before updating transition history and building the mutation.
 	chasmNodesMutation, err := ms.chasmTree.FinishCloseTransaction(ctx, transactionPolicy == historyi.TransactionPolicyActive)
-	chasmPrepared = false
+	chasmClosePending = false
 	if err != nil {
 		return closeTransactionResult{}, err
 	}
