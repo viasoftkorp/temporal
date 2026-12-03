@@ -37,10 +37,6 @@ func Scope(id namespace.ID, name namespace.Name) failpoint.Scope {
 	return scope
 }
 
-// namespaceDerivers returns derivers that add the name of a namespace to a scope that has only its
-// ID, and the ID to a scope that has only the name. They read the in-memory state of the namespace
-// registry and never persistence: failpoints run inside persistence calls, and a read through would
-// cache a namespace that doesn't exist yet as missing.
 func namespaceDerivers(nsRegistry namespace.Registry) []failpoint.Deriver {
 	inMemory := namespace.GetNamespaceOptions{DisableReadthrough: true}
 	return []failpoint.Deriver{
