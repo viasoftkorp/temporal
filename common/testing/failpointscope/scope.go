@@ -26,6 +26,7 @@ var Module = fx.Invoke(func(lc fx.Lifecycle, failpoints *failpoint.Registry, nam
 	if failpoints == nil {
 		return
 	}
+
 	var remove func()
 	lc.Append(fx.Hook{
 		OnStart: func(context.Context) error {
