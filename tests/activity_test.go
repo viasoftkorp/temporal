@@ -34,7 +34,6 @@ import (
 	"go.temporal.io/server/common/testing/parallelsuite"
 	"go.temporal.io/server/service/history/consts"
 	"go.temporal.io/server/tests/testcore"
-	"go.temporal.io/testx/await"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
@@ -184,7 +183,7 @@ func (s *ActivityClientTestSuite) TestActivityScheduleToClose_FiredDuringActivit
 
 	// we expect activities to be executed 3 times. Wait for the last activity to finish
 	workflowFinishedAt = time.Now().UTC()
-	await.WaitGroup(s.T(), &wg) // Wait for activity to finish
+	s.WaitGroup(&wg) // Wait for activity to finish
 	s.Equal(int32(expectedActivityAttempts), activityCompleted.Load())
 	s.True(activityFinishedAt.After(workflowFinishedAt))
 }
