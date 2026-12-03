@@ -37,6 +37,25 @@ func Scope(id namespace.ID, name namespace.Name) failpoint.Scope {
 	return scope
 }
 
+func addNamespaceDerivers(lc fx.Lifecycle, failpoints *failpoint.Registry, namespaces namespace.Registry) {
+	if failpoints == nil {
+		return
+	}
+	var remove func()
+	lc.Append(fx.Hook{
+		OnStart: func(context.Context) error {
+			remove = failpoints.AddScopeDerivers(namespaceDerivers(namespaces)...)
+			return nil
+		},
+		OnStop: func(context.Context) error {
+			if remove != nil {
+				remove()
+			}
+			return nil
+		},
+	})
+}
+
 func namespaceDerivers(nsRegistry namespace.Registry) []failpoint.Deriver {
 	inMemory := namespace.GetNamespaceOptions{DisableReadthrough: true}
 	return []failpoint.Deriver{
@@ -55,23 +74,4 @@ func namespaceDerivers(nsRegistry namespace.Registry) []failpoint.Deriver {
 			return string(ns.ID()), true
 		}},
 	}
-}
-
-func addNamespaceDerivers(lc fx.Lifecycle, failpoints *failpoint.Registry, namespaces namespace.Registry) {
-	if failpoints == nil {
-		return
-	}
-	var remove func()
-	lc.Append(fx.Hook{
-		OnStart: func(context.Context) error {
-			remove = failpoints.AddScopeDerivers(namespaceDerivers(namespaces)...)
-			return nil
-		},
-		OnStop: func(context.Context) error {
-			if remove != nil {
-				remove()
-			}
-			return nil
-		},
-	})
 }
