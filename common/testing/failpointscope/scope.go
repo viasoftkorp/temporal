@@ -55,18 +55,18 @@ func Scope(id namespace.ID, name namespace.Name) failpoint.Scope {
 	return scope
 }
 
-func namespaceDerivers(nsRegistry namespace.Registry) []failpoint.Deriver {
+func namespaceDerivers(namespaces namespace.Registry) []failpoint.Deriver {
 	inMemory := namespace.GetNamespaceOptions{DisableReadthrough: true}
 	return []failpoint.Deriver{
 		{From: NamespaceID, To: Namespace, Lookup: func(id string) (string, bool) {
-			ns, err := nsRegistry.GetNamespaceByIDWithOptions(namespace.ID(id), inMemory)
+			ns, err := namespaces.GetNamespaceByIDWithOptions(namespace.ID(id), inMemory)
 			if err != nil {
 				return "", false
 			}
 			return string(ns.Name()), true
 		}},
 		{From: Namespace, To: NamespaceID, Lookup: func(name string) (string, bool) {
-			ns, err := nsRegistry.GetNamespaceWithOptions(namespace.Name(name), inMemory)
+			ns, err := namespaces.GetNamespaceWithOptions(namespace.Name(name), inMemory)
 			if err != nil {
 				return "", false
 			}
