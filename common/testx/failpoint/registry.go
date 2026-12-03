@@ -29,8 +29,7 @@ type Registry struct {
 	rules atomic.Pointer[ruleList]
 
 	deriversMu sync.Mutex
-	// derivers holds the scope derivers, nil while there are none. updateDerivers replaces it as a
-	// whole, under deriversMu.
+	// Readers use immutable snapshots. Writers replace them under deriversMu.
 	derivers atomic.Pointer[[]*deriverSet]
 }
 
@@ -150,8 +149,6 @@ func (r *Registry) lookup(name string, scope Scope, canDerive bool) (_ *SwitchFa
 	return fallback, incomplete
 }
 
-// noteMisses tells the failpoints registered for name that an execution in scope was not one that
-// any of them applies to. Only the failpoints that asked to record it remember it.
 func (r *Registry) noteMisses(name string, scope Scope) {
 	if !r.mayFire.Load() {
 		return
@@ -177,8 +174,6 @@ func (r *Registry) trip(name string, scope Scope) bool {
 	if fp != nil {
 		return fp.fire()
 	}
-	// No registration applies, even after the scope was derived: tell the ones that record why
-	// they did not fire.
 	r.noteMisses(name, scope)
 	return r.fireRule(name, scope, matchScope, derived, derive)
 }

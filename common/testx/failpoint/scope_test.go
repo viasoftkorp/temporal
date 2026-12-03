@@ -48,3 +48,43 @@ func (s *scopeSuite) TestDimensionValuesAreComparedAsStrings() {
 		})
 	}
 }
+
+func (s *scopeSuite) TestDerive() {
+	regionByTenant := failpoint.Deriver{From: tenant, To: region, Lookup: func(from string) (string, bool) {
+		if from == "t1" {
+			return "r1", true
+		}
+		return "", false
+	}}
+
+	for _, tc := range []struct {
+		name  string
+		scope failpoint.Scope
+		want  failpoint.Scope
+	}{
+		{
+			name:  "adds the pair of To",
+			scope: failpoint.Scope{tenant.Is("t1")},
+			want:  failpoint.Scope{tenant.Is("t1"), region.Is("r1")},
+		},
+		{
+			name:  "keeps a pair of To that the scope has",
+			scope: failpoint.Scope{tenant.Is("t1"), region.Is("r2")},
+			want:  failpoint.Scope{tenant.Is("t1"), region.Is("r2")},
+		},
+		{
+			name:  "keeps a scope without From",
+			scope: failpoint.Scope{region.Is("r2")},
+			want:  failpoint.Scope{region.Is("r2")},
+		},
+		{
+			name:  "keeps a scope that Lookup has no value for",
+			scope: failpoint.Scope{tenant.Is("t2")},
+			want:  failpoint.Scope{tenant.Is("t2")},
+		},
+	} {
+		s.Run(tc.name, func(s *scopeSuite) {
+			s.Equal(tc.want, regionByTenant.Derive(tc.scope))
+		})
+	}
+}

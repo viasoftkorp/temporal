@@ -20,7 +20,6 @@ func TestScopeSuite(t *testing.T) {
 	parallelsuite.Run(t, &scopeSuite{})
 }
 
-// deriveAll applies the derivers in order, as the registry does.
 func deriveAll(derivers []failpoint.Deriver) func(failpoint.Scope) failpoint.Scope {
 	return func(scope failpoint.Scope) failpoint.Scope {
 		for _, d := range derivers {
@@ -51,8 +50,7 @@ func (s *scopeSuite) TestScope() {
 
 func (s *scopeSuite) TestNamespaceDerivers() {
 	known := namespace.NewLocalNamespaceForTest(&persistencespb.NamespaceInfo{Id: "id-1", Name: "ns-1"}, nil, "")
-	// A lookup that reads through would cache a namespace that doesn't exist yet as missing, and
-	// the mock fails on a call with other options.
+	// Use memory-only lookups to avoid caching new namespaces as missing.
 	inMemory := namespace.GetNamespaceOptions{DisableReadthrough: true}
 	registry := namespace.NewMockRegistry(gomock.NewController(s.T()))
 	registry.EXPECT().GetNamespaceByIDWithOptions(namespace.ID("id-1"), inMemory).Return(known, nil).AnyTimes()

@@ -22,8 +22,7 @@ func TestFailpointSuite(t *testing.T) {
 }
 
 // TestChaosRules checks that the rules of testing.failpointRules reach the registry of a running
-// server, at startup and again after a change of the setting, and that a failpoint and a rule for the
-// name of a namespace apply to a call site that knows only the ID of the namespace.
+// server, at startup and again after a change of the setting.
 func (s *failpointSuite) TestChaosRules() {
 	// The setting is global, so the test needs a dedicated cluster. Its servers read the rules from
 	// the setting, as a deployment's servers do.

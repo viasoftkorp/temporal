@@ -336,17 +336,6 @@ func (s *rulesSuite) TestConcurrentExecutions() {
 }
 
 // sequence returns which of the first n executions of key in scope fire, as a string of 0 and 1.
-func sequence(registry *failpoint.Registry, key failpoint.Switch, n int, scope ...failpoint.ScopeValue) string {
-	var b strings.Builder
-	for range n {
-		if key.Trip(registry, scope...) {
-			b.WriteByte('1')
-		} else {
-			b.WriteByte('0')
-		}
-	}
-	return b.String()
-}
 
 // Not in rulesSuite because testing.AllocsPerRun cannot run in parallel with other tests.
 //

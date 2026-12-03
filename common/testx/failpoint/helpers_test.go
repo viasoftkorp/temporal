@@ -1,6 +1,11 @@
 package failpoint_test
 
-import "go.temporal.io/testx/failpoint"
+import (
+	"strings"
+	"sync/atomic"
+
+	"go.temporal.io/testx/failpoint"
+)
 
 // Declarations shared by the tests in this package. NewSwitch rejects duplicate names, so each
 // key is declared once.
@@ -11,4 +16,34 @@ var (
 
 	tenant = failpoint.NewDimension("tenant")
 	region = failpoint.NewDimension("region")
+	zone   = failpoint.NewDimension("zone")
+
+	deriveSwitch = failpoint.NewSwitch("derive.a", "test key")
 )
+
+func regionDeriver(calls *atomic.Int32) failpoint.Deriver {
+	return countingDeriver(region, "r1", calls)
+}
+
+func countingDeriver(to failpoint.Dimension, value string, calls *atomic.Int32) failpoint.Deriver {
+	return failpoint.Deriver{From: tenant, To: to, Lookup: func(from string) (string, bool) {
+		calls.Add(1)
+		if from == "t1" {
+			return value, true
+		}
+		return "", false
+	}}
+}
+
+// sequence returns the result of n trips of key, as a string of 1 (tripped) and 0.
+func sequence(registry *failpoint.Registry, key failpoint.Switch, n int, scope ...failpoint.ScopeValue) string {
+	var b strings.Builder
+	for range n {
+		if key.Trip(registry, scope...) {
+			b.WriteByte('1')
+		} else {
+			b.WriteByte('0')
+		}
+	}
+	return b.String()
+}
