@@ -91,8 +91,6 @@ var Module = fx.Options(
 	fx.Provide(NamespaceRegistryProvider),
 	fx.Provide(func() namespace.NamespaceStateChangedFn { return nsregistry.DefaultNamespaceStateChanged }),
 	nsregistry.RegistryLifetimeHooksModule,
-	// The derivers read the namespace registry, which is empty until it starts, so a lookup before
-	// then only misses.
 	failpointscope.Module,
 	fx.Provide(fx.Annotate(
 		func(p namespace.Registry) pingable.Pingable { return p },
