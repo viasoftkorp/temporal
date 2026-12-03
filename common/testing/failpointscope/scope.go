@@ -22,22 +22,7 @@ var (
 var RuleDimensions = map[string]failpoint.Dimension{"namespace": Namespace}
 
 // Module adds the namespace derivers to the failpoint registry.
-var Module = fx.Invoke(addNamespaceDerivers)
-
-// Scope returns the scope of an execution in a namespace. A call site that doesn't know the ID or
-// the name passes it empty, and the scope leaves it out.
-func Scope(id namespace.ID, name namespace.Name) failpoint.Scope {
-	scope := make(failpoint.Scope, 0, 2)
-	if id != "" {
-		scope = append(scope, NamespaceID.Is(id))
-	}
-	if name != "" {
-		scope = append(scope, Namespace.Is(name))
-	}
-	return scope
-}
-
-func addNamespaceDerivers(lc fx.Lifecycle, failpoints *failpoint.Registry, namespaces namespace.Registry) {
+var Module = fx.Invoke(func(lc fx.Lifecycle, failpoints *failpoint.Registry, namespaces namespace.Registry) {
 	if failpoints == nil {
 		return
 	}
@@ -54,6 +39,19 @@ func addNamespaceDerivers(lc fx.Lifecycle, failpoints *failpoint.Registry, names
 			return nil
 		},
 	})
+})
+
+// Scope returns the scope of an execution in a namespace. A call site that doesn't know the ID or
+// the name passes it empty, and the scope leaves it out.
+func Scope(id namespace.ID, name namespace.Name) failpoint.Scope {
+	scope := make(failpoint.Scope, 0, 2)
+	if id != "" {
+		scope = append(scope, NamespaceID.Is(id))
+	}
+	if name != "" {
+		scope = append(scope, Namespace.Is(name))
+	}
+	return scope
 }
 
 func namespaceDerivers(nsRegistry namespace.Registry) []failpoint.Deriver {
