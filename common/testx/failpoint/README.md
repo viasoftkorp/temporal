@@ -247,3 +247,16 @@ err = registry.SetRules(set)
   has at most one entry.
 - `Resolve` validates the list as `SetRules` does. Without a `seed`, the set has the
   fallback seed that is the second argument of `Resolve`.
+
+## Inventory and coverage
+
+`failpoint.Keys()` lists the declared keys with their description, class (`KeyClassChaos`, or
+`KeyClassNoChaos` for a key declared `NoChaos`; a pattern fires only a switch, so check `ValueType`
+too) and, for a key, its value type, sorted by name.
+
+`registry.NeverExecuted()` lists the declared keys that no `Trip` or `Execute` call reached on the registry,
+whether they fired or not, so a harness can report the sites that were never reached.
+`registry.Configured()` says whether a failpoint or a rule was ever set, which a harness can use to
+report only for registries that used them. Recording an execution reads a lock-free map and writes only
+the first time a key is executed, so it costs a lookup and no allocation, and a nil registry
+costs nothing.

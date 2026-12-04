@@ -33,6 +33,11 @@ type Registry struct {
 	deriversMu sync.Mutex
 	// Readers use immutable snapshots. Writers replace them under deriversMu.
 	derivers atomic.Pointer[[]*deriverSet]
+
+	// configured is set once a failpoint or a rule was set, and then stays set.
+	configured atomic.Bool
+	// Only the first execution of a name writes to this map, keeping repeated executions lock-free.
+	executed syncMap[string, struct{}]
 }
 
 // NewRegistry creates a new failpoint registry for testing.
@@ -221,6 +226,7 @@ func (r *Registry) Set[F failpointFacade](fp F, matcher Matcher) {
 	if !replacing {
 		r.failpoints[name] = append(regs, registration{matcher: matcher, entry: e, facade: fp})
 		r.mayFire.Store(true)
+		r.configured.Store(true)
 	}
 	r.mu.Unlock()
 	if replaced != nil && replaced != e {
@@ -276,6 +282,9 @@ func (r *Registry) SetRules(set RuleSet) error {
 	r.rulesMu.Lock()
 	defer r.rulesMu.Unlock()
 	prev := r.rules.Load()
+	if len(set.Rules) > 0 {
+		r.configured.Store(true)
+	}
 	switch {
 	case len(set.Rules) == 0:
 		r.rules.Store(nil)
@@ -317,4 +326,27 @@ func (r *Registry) fireRule(name string, scope, matchScope Scope, derived bool, 
 		}
 	}
 	return false
+}
+
+func (r *Registry) markExecuted(name string) {
+	if _, ok := r.executed.load(name); !ok {
+		r.executed.loadOrStore(name, struct{}{})
+	}
+}
+
+// NeverExecuted lists declared keys this registry has never reached, by name. Reaching a key counts even
+// when nothing fires.
+func (r *Registry) NeverExecuted() []KeyInfo {
+	var never []KeyInfo
+	for _, k := range Keys() {
+		if _, ok := r.executed.load(k.Name); !ok {
+			never = append(never, k)
+		}
+	}
+	return never
+}
+
+// Configured reports whether a failpoint or nonempty rule set has ever been installed.
+func (r *Registry) Configured() bool {
+	return r.configured.Load()
 }

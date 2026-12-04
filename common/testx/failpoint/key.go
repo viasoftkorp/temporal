@@ -3,6 +3,7 @@ package failpoint
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -27,6 +28,59 @@ type KeyOption func(*keyInfo)
 // and a rule that names it is an error; a failpoint that a test registers still fires it.
 func NoChaos(info *keyInfo) {
 	info.noChaos = true
+}
+
+// KeyClass says whether rules can fire a key by pattern. Only a switch can be fired by a
+// rule at all, see KeyInfo.ValueType.
+type KeyClass int
+
+const (
+	// KeyClassChaos is the class of a key that a pattern can fire.
+	KeyClassChaos KeyClass = iota
+	// KeyClassNoChaos is the class of a key declared with NoChaos.
+	KeyClassNoChaos
+)
+
+func (c KeyClass) String() string {
+	if c == KeyClassNoChaos {
+		return "NoChaos"
+	}
+	return "Chaos"
+}
+
+// KeyInfo describes a declared key.
+type KeyInfo struct {
+	Name        string
+	Description string
+	Class       KeyClass
+	// ValueType is the type of the value of a Key[T], and nil for a Switch.
+	ValueType reflect.Type
+	// Switch holds the declared switch or is zero for a value key.
+	Switch Switch
+}
+
+func (k keyInfo) info(name string) KeyInfo {
+	class := KeyClassChaos
+	if k.noChaos {
+		class = KeyClassNoChaos
+	}
+	info := KeyInfo{Name: name, Description: k.description, Class: class, ValueType: k.valueType}
+	if k.valueType == nil {
+		info.Switch = Switch{key: Key[bool]{name: name}}
+	}
+	return info
+}
+
+// Keys returns the keys that were declared so far, sorted by name.
+func Keys() []KeyInfo {
+	keysMu.Lock()
+	defer keysMu.Unlock()
+	keys := make([]KeyInfo, 0, len(declaredKeys))
+	for name, info := range declaredKeys {
+		keys = append(keys, info.info(name))
+	}
+	slices.SortFunc(keys, func(a, b KeyInfo) int { return strings.Compare(a.Name, b.Name) })
+	return keys
 }
 
 // KeyOf associates a key with its failpoint type.
@@ -112,11 +166,12 @@ func (k Switch) NewFailpoint() *SwitchFailpoint {
 // Trip reports whether the switch takes its alternate branch. A matching registration overrides rules,
 // even if disabled. Only On trips a registered switch. Otherwise the first matching rule decides.
 //
-// A nil Registry has no failpoints and no rules.
+// A nil registry returns false. A non-nil registry records every execution.
 func (k Switch) Trip(registry *Registry, scope ...ScopeValue) bool {
 	if registry == nil {
 		return false
 	}
+	registry.markExecuted(k.key.name)
 	fp, ruleFired := registry.resolve(k.key.name, scope, true)
 	if fp == nil {
 		return ruleFired
@@ -168,11 +223,13 @@ func (k Key[T]) NewFailpoint() *Failpoint[T] {
 // value: Pause and Block hold the execution first. Failpoints are chosen as Switch.Trip chooses
 // them, but no rules apply.
 //
-// A nil Registry has no failpoints.
+// A nil Registry has no failpoints. A registry records that the key was executed, see
+// Registry.NeverExecuted.
 func (k Key[T]) Execute(registry *Registry, scope ...ScopeValue) (value T, ok bool) {
 	if registry == nil {
 		return value, false
 	}
+	registry.markExecuted(k.name)
 	fp, _ := registry.resolve(k.name, scope, false)
 	if fp == nil {
 		return value, false
