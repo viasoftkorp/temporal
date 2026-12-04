@@ -205,6 +205,18 @@ func (s *rulesSuite) TestRulesDoNotApplyTo() {
 		registry = failpoint.NewRegistry()
 		s.ErrorContains(registry.SetRules(failpoint.RuleSet{Seed: 1, Rules: []failpoint.Rule{{Key: "test.only", ActivationProbability: 1, Probability: 1}}}), "NoChaos")
 	})
+
+	s.Run("a pattern does not touch other keys", func(s *rulesSuite) {
+		registry := s.newRulesRegistry(1, failpoint.Rule{Key: "*", ActivationProbability: 1, Probability: 1})
+		_, ok := errorKey.Execute(registry)
+		s.False(ok)
+		s.True(testSwitch.Trip(registry))
+	})
+
+	s.Run("a rule cannot name another key", func(s *rulesSuite) {
+		registry := failpoint.NewRegistry()
+		s.ErrorContains(registry.SetRules(failpoint.RuleSet{Seed: 1, Rules: []failpoint.Rule{{Key: "test.error", Probability: 1}}}), "not a switch")
+	})
 }
 
 func (s *rulesSuite) TestScope() {
