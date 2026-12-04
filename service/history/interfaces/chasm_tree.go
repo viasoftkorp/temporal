@@ -19,8 +19,7 @@ var _ ChasmTree = (*chasm.Node)(nil)
 type ChasmTree interface {
 	CloseTransaction(ctx context.Context, isActive bool) (chasm.NodesMutation, error)
 	CloseTransactionIfClean(verifyOnly bool) (bool, error)
-	PrepareCloseTransaction(ctx context.Context) error
-	AbortCloseTransaction()
+	PrepareCloseTransaction(ctx context.Context, isActive bool) error
 	FinishCloseTransaction(ctx context.Context, isActive bool) (chasm.NodesMutation, error)
 	Snapshot(*persistencespb.VersionedTransition) chasm.NodesSnapshot
 	PartitionedSnapshot(*persistencespb.VersionedTransition) (chasm.NodesSnapshot, *persistencespb.ChasmLocalState)

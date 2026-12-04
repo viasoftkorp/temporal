@@ -45,18 +45,6 @@ func (m *MockChasmTree) EXPECT() *MockChasmTreeMockRecorder {
 	return m.recorder
 }
 
-// AbortCloseTransaction mocks base method.
-func (m *MockChasmTree) AbortCloseTransaction() {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "AbortCloseTransaction")
-}
-
-// AbortCloseTransaction indicates an expected call of AbortCloseTransaction.
-func (mr *MockChasmTreeMockRecorder) AbortCloseTransaction() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AbortCloseTransaction", reflect.TypeOf((*MockChasmTree)(nil).AbortCloseTransaction))
-}
-
 // ApplyMutation mocks base method.
 func (m *MockChasmTree) ApplyMutation(arg0 chasm.NodesMutation) error {
 	m.ctrl.T.Helper()
@@ -341,17 +329,17 @@ func (mr *MockChasmTreeMockRecorder) PartitionedSnapshot(arg0 any) *gomock.Call 
 }
 
 // PrepareCloseTransaction mocks base method.
-func (m *MockChasmTree) PrepareCloseTransaction(ctx context.Context) error {
+func (m *MockChasmTree) PrepareCloseTransaction(ctx context.Context, isActive bool) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PrepareCloseTransaction", ctx)
+	ret := m.ctrl.Call(m, "PrepareCloseTransaction", ctx, isActive)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // PrepareCloseTransaction indicates an expected call of PrepareCloseTransaction.
-func (mr *MockChasmTreeMockRecorder) PrepareCloseTransaction(ctx any) *gomock.Call {
+func (mr *MockChasmTreeMockRecorder) PrepareCloseTransaction(ctx, isActive any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrepareCloseTransaction", reflect.TypeOf((*MockChasmTree)(nil).PrepareCloseTransaction), ctx)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrepareCloseTransaction", reflect.TypeOf((*MockChasmTree)(nil).PrepareCloseTransaction), ctx, isActive)
 }
 
 // RefreshTasks mocks base method.

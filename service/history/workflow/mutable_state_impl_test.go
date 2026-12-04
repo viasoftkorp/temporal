@@ -4779,7 +4779,7 @@ func (s *mutableStateSuite) TestCloseTransactionUpdateTransition() {
 				mockChasmTree := historyi.NewMockChasmTree(s.controller)
 				mockChasmTree.EXPECT().ArchetypeID().Return(chasm.ArchetypeID(1234)).AnyTimes()
 				gomock.InOrder(
-					mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any()).Return(nil),
+					mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any(), gomock.Any()).Return(nil),
 					mockChasmTree.EXPECT().IsStateDirty().Return(true).AnyTimes(),
 					mockChasmTree.EXPECT().FinishCloseTransaction(gomock.Any(), gomock.Any()).Return(chasm.NodesMutation{
 						UpdatedNodes: map[string]*persistencespb.ChasmNode{
@@ -6326,7 +6326,7 @@ func (s *mutableStateSuite) TestCloseTransactionTrackTombstones() {
 				mockChasmTree := historyi.NewMockChasmTree(s.controller)
 				mockChasmTree.EXPECT().ArchetypeID().Return(chasm.ArchetypeID(1234)).AnyTimes()
 				gomock.InOrder(
-					mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any()).Return(nil),
+					mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any(), gomock.Any()).Return(nil),
 					mockChasmTree.EXPECT().IsStateDirty().Return(true).AnyTimes(),
 					mockChasmTree.EXPECT().FinishCloseTransaction(gomock.Any(), gomock.Any()).Return(chasm.NodesMutation{
 						DeletedNodes: map[string]struct{}{deletedNodePath: {}},
@@ -6479,7 +6479,7 @@ func (s *mutableStateSuite) TestCloseTransactionGenerateCHASMRetentionTask_Workf
 	// Is workflow, should not generate retention task
 	mockChasmTree.EXPECT().IsStateDirty().Return(true).AnyTimes()
 	mockChasmTree.EXPECT().ArchetypeID().Return(chasm.WorkflowArchetypeID).AnyTimes()
-	mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any()).Return(nil).AnyTimes()
+	mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	mockChasmTree.EXPECT().FinishCloseTransaction(gomock.Any(), gomock.Any()).Return(chasm.NodesMutation{}, nil).AnyTimes()
 	mutation, _, err := mutableState.CloseTransactionAsMutation(context.Background(), historyi.TransactionPolicyActive)
 	s.NoError(err)
@@ -6608,7 +6608,7 @@ func (s *mutableStateSuite) TestCloseTransactionIfClean_VerifyOnly() {
 			}
 			mockChasmTree.EXPECT().IsDirty().Return(false).AnyTimes()
 			mockChasmTree.EXPECT().SpeculativeTransitionFailoverVersion().Return(int64(0), false).AnyTimes()
-			mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any()).Return(nil).Times(1)
+			mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any(), gomock.Any()).Return(nil).Times(1)
 			mockChasmTree.EXPECT().FinishCloseTransaction(gomock.Any(), true).Return(chasm.NodesMutation{}, nil).Times(1)
 			_, _, err = mutableState.CloseTransactionAsMutation(context.Background(), historyi.TransactionPolicyActive)
 			s.NoError(err)
@@ -6715,7 +6715,7 @@ func (s *mutableStateSuite) TestCloseTransactionGenerateCHASMRetentionTask_NonWo
 
 	mockChasmTree.EXPECT().IsStateDirty().Return(true).AnyTimes()
 	mockChasmTree.EXPECT().ArchetypeID().Return(chasm.WorkflowArchetypeID + 101).AnyTimes()
-	mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any()).Return(nil).AnyTimes()
+	mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	mockChasmTree.EXPECT().FinishCloseTransaction(gomock.Any(), gomock.Any()).Return(chasm.NodesMutation{}, nil).AnyTimes()
 	_, err = mutableState.UpdateWorkflowStateStatus(
 		enumsspb.WORKFLOW_EXECUTION_STATE_COMPLETED,
@@ -6754,7 +6754,7 @@ func (s *mutableStateSuite) TestCloseTransactionGenerateCHASMRetentionTask_NonWo
 
 	mockChasmTree.EXPECT().IsStateDirty().Return(true).AnyTimes()
 	mockChasmTree.EXPECT().ArchetypeID().Return(chasm.WorkflowArchetypeID + 101).AnyTimes()
-	mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any()).Return(nil).AnyTimes()
+	mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	mockChasmTree.EXPECT().FinishCloseTransaction(gomock.Any(), gomock.Any()).Return(chasm.NodesMutation{}, nil).AnyTimes()
 	mockChasmTree.EXPECT().ApplyMutation(gomock.Any()).Return(nil).AnyTimes()
 
@@ -8574,7 +8574,7 @@ func (s *mutableStateSuite) TestCHASMNodeSize() {
 
 	mockChasmTree.EXPECT().IsStateDirty().Return(true).AnyTimes()
 	mockChasmTree.EXPECT().ArchetypeID().Return(chasm.WorkflowArchetypeID + 101).AnyTimes()
-	mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any()).Return(nil).AnyTimes()
+	mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	mockChasmTree.EXPECT().FinishCloseTransaction(gomock.Any(), gomock.Any()).Return(chasm.NodesMutation{
 		UpdatedNodes: map[string]*persistencespb.ChasmNode{
 			nodeKeyToUpdate: &updateNode,
@@ -9141,15 +9141,14 @@ func (s *mutableStateSuite) TestCloseTransactionChasmPhaseErrors() {
 			expectedErr := errors.New("close transaction phase failed")
 			switch phase {
 			case "Prepare":
-				tree.EXPECT().PrepareCloseTransaction(gomock.Any()).Return(expectedErr)
+				tree.EXPECT().PrepareCloseTransaction(gomock.Any(), false).Return(expectedErr)
 			case "Events":
-				tree.EXPECT().PrepareCloseTransaction(gomock.Any()).DoAndReturn(func(context.Context) error {
+				tree.EXPECT().PrepareCloseTransaction(gomock.Any(), false).DoAndReturn(func(context.Context, bool) error {
 					ms.executionInfo.VersionHistories = &historyspb.VersionHistories{}
 					return nil
 				})
-				tree.EXPECT().AbortCloseTransaction()
 			case "Finish":
-				tree.EXPECT().PrepareCloseTransaction(gomock.Any()).Return(nil)
+				tree.EXPECT().PrepareCloseTransaction(gomock.Any(), false).Return(nil)
 				tree.EXPECT().FinishCloseTransaction(gomock.Any(), false).Return(chasm.NodesMutation{}, expectedErr)
 			default:
 				r.FailNow("unknown close transaction phase")
@@ -9170,7 +9169,7 @@ func (s *mutableStateSuite) TestCloseTransactionPersistsChasmSignalEventID() {
 	dbState := s.buildWorkflowMutableState()
 	dbState.ExecutionInfo.WorkflowTaskScheduledEventId = common.EmptyEventID
 	dbState.ExecutionInfo.WorkflowTaskStartedEventId = common.EmptyEventID
-	requestID := "buffered-signal"
+	requestID := testvars.New(s).RequestID()
 	dbState.BufferedEvents[0].GetWorkflowExecutionSignaledEventAttributes().RequestId = requestID
 	ms, err := NewMutableStateFromDB(s.mockShard, s.mockEventsCache, s.logger, s.namespaceEntry, dbState, 123)
 	s.NoError(err)
@@ -9227,7 +9226,7 @@ func (s *mutableStateSuite) TestCloseTransaction_ChasmTreeReceivesPrincipal() {
 			mutableState.chasmTree = mockChasmTree
 			mockChasmTree.EXPECT().IsStateDirty().Return(false).AnyTimes()
 			mockChasmTree.EXPECT().ArchetypeID().Return(chasm.WorkflowArchetypeID).AnyTimes()
-			mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any()).Return(nil).AnyTimes()
+			mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 			mockChasmTree.EXPECT().FinishCloseTransaction(gomock.Cond(func(ctx context.Context) bool {
 				return proto.Equal(principal, headers.GetPrincipal(ctx))
 			}), tc.expectedIsActive).Return(chasm.NodesMutation{}, nil).Times(1)
@@ -9889,7 +9888,7 @@ func (s *mutableStateSuite) TestCloseTransactionTimeSkipping() {
 					validations++
 				}
 				sideEffectHandler.EXPECT().Validate(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(true, nil).Times(validations)
-				ctx.AddTask(wf, chasm.TaskAttributes{Destination: "endpoint"}, &commonpb.Header{})
+				ctx.AddTask(wf, chasm.TaskAttributes{Destination: testvars.New(s).NexusEndpointName()}, &commonpb.Header{})
 				ctx.AddTask(wf, chasm.TaskAttributes{ScheduledTime: timerTime}, &commonpb.Header{})
 			} else if tc.immediate {
 				pureHandler.EXPECT().Validate(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(true, nil).Times(2)
@@ -11329,7 +11328,7 @@ func (s *mutableStateSuite) TestFlagSkipDurationUpdateInPassive() {
 	})
 }
 
-func (s *mutableStateSuite) TestCloseTransactionInvalidateChasmTasksOnClose() {
+func (s *mutableStateSuite) TestCloseTransactionMarkChasmWorkflowDirtyOnClose() {
 	// newChasmTree installs a real workflow CHASM tree whose initial state is already persisted, so any
 	// dirtiness observed afterwards comes from the hook under test.
 	newChasmTree := func(withOperation bool) *chasm.Node {
@@ -11365,7 +11364,7 @@ func (s *mutableStateSuite) TestCloseTransactionInvalidateChasmTasksOnClose() {
 		tree := newChasmTree(true)
 		setState(enumsspb.WORKFLOW_EXECUTION_STATE_RUNNING, enumsspb.WORKFLOW_EXECUTION_STATE_COMPLETED)
 
-		s.NoError(s.mutableState.closeTransactionInvalidateChasmTasksOnClose(context.Background(), historyi.TransactionPolicyActive))
+		s.NoError(s.mutableState.closeTransactionMarkChasmWorkflowDirtyOnClose(context.Background(), historyi.TransactionPolicyActive))
 		s.True(tree.IsStateDirty())
 	})
 
@@ -11373,7 +11372,7 @@ func (s *mutableStateSuite) TestCloseTransactionInvalidateChasmTasksOnClose() {
 		tree := newChasmTree(false)
 		setState(enumsspb.WORKFLOW_EXECUTION_STATE_RUNNING, enumsspb.WORKFLOW_EXECUTION_STATE_COMPLETED)
 
-		s.NoError(s.mutableState.closeTransactionInvalidateChasmTasksOnClose(context.Background(), historyi.TransactionPolicyActive))
+		s.NoError(s.mutableState.closeTransactionMarkChasmWorkflowDirtyOnClose(context.Background(), historyi.TransactionPolicyActive))
 		s.False(tree.IsStateDirty())
 	})
 
@@ -11385,7 +11384,7 @@ func (s *mutableStateSuite) TestCloseTransactionInvalidateChasmTasksOnClose() {
 		tree := newChasmTree(false)
 		setState(enumsspb.WORKFLOW_EXECUTION_STATE_RUNNING, enumsspb.WORKFLOW_EXECUTION_STATE_COMPLETED)
 
-		s.NoError(s.mutableState.closeTransactionInvalidateChasmTasksOnClose(context.Background(), historyi.TransactionPolicyActive))
+		s.NoError(s.mutableState.closeTransactionMarkChasmWorkflowDirtyOnClose(context.Background(), historyi.TransactionPolicyActive))
 		s.True(tree.IsStateDirty())
 
 		// The root's state is unchanged, so skip-persistence keeps it from being rewritten.
@@ -11398,7 +11397,7 @@ func (s *mutableStateSuite) TestCloseTransactionInvalidateChasmTasksOnClose() {
 		tree := newChasmTree(true)
 		setState(enumsspb.WORKFLOW_EXECUTION_STATE_RUNNING, enumsspb.WORKFLOW_EXECUTION_STATE_RUNNING)
 
-		s.NoError(s.mutableState.closeTransactionInvalidateChasmTasksOnClose(context.Background(), historyi.TransactionPolicyActive))
+		s.NoError(s.mutableState.closeTransactionMarkChasmWorkflowDirtyOnClose(context.Background(), historyi.TransactionPolicyActive))
 		s.False(tree.IsStateDirty())
 	})
 
@@ -11406,7 +11405,7 @@ func (s *mutableStateSuite) TestCloseTransactionInvalidateChasmTasksOnClose() {
 		tree := newChasmTree(true)
 		setState(enumsspb.WORKFLOW_EXECUTION_STATE_COMPLETED, enumsspb.WORKFLOW_EXECUTION_STATE_COMPLETED)
 
-		s.NoError(s.mutableState.closeTransactionInvalidateChasmTasksOnClose(context.Background(), historyi.TransactionPolicyActive))
+		s.NoError(s.mutableState.closeTransactionMarkChasmWorkflowDirtyOnClose(context.Background(), historyi.TransactionPolicyActive))
 		s.False(tree.IsStateDirty())
 	})
 
@@ -11414,7 +11413,7 @@ func (s *mutableStateSuite) TestCloseTransactionInvalidateChasmTasksOnClose() {
 		tree := newChasmTree(true)
 		setState(enumsspb.WORKFLOW_EXECUTION_STATE_RUNNING, enumsspb.WORKFLOW_EXECUTION_STATE_COMPLETED)
 
-		s.NoError(s.mutableState.closeTransactionInvalidateChasmTasksOnClose(context.Background(), historyi.TransactionPolicyPassive))
+		s.NoError(s.mutableState.closeTransactionMarkChasmWorkflowDirtyOnClose(context.Background(), historyi.TransactionPolicyPassive))
 		s.False(tree.IsStateDirty())
 	})
 
@@ -11422,7 +11421,7 @@ func (s *mutableStateSuite) TestCloseTransactionInvalidateChasmTasksOnClose() {
 		s.mutableState.chasmTree = &noopChasmTree{}
 		setState(enumsspb.WORKFLOW_EXECUTION_STATE_RUNNING, enumsspb.WORKFLOW_EXECUTION_STATE_COMPLETED)
 
-		s.NoError(s.mutableState.closeTransactionInvalidateChasmTasksOnClose(context.Background(), historyi.TransactionPolicyActive))
+		s.NoError(s.mutableState.closeTransactionMarkChasmWorkflowDirtyOnClose(context.Background(), historyi.TransactionPolicyActive))
 	})
 }
 
@@ -11834,7 +11833,7 @@ func (s *mutableStateSuite) TestCloseTransactionStorageUsage_PassiveKeepsOwnCoun
 	mutableState.chasmTree = mockChasmTree
 	mockChasmTree.EXPECT().IsStateDirty().Return(false).AnyTimes()
 	mockChasmTree.EXPECT().ArchetypeID().Return(chasm.WorkflowArchetypeID).AnyTimes()
-	mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any()).Return(nil).AnyTimes()
+	mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	mockChasmTree.EXPECT().FinishCloseTransaction(gomock.Any(), gomock.Any()).Return(chasm.NodesMutation{}, nil).AnyTimes()
 	mockChasmTree.EXPECT().ApplyMutation(gomock.Any()).Return(nil).AnyTimes()
 
@@ -11866,7 +11865,7 @@ func (s *mutableStateSuite) TestStorageUsage_PassiveThenActive() {
 	mutableState.chasmTree = mockChasmTree
 	mockChasmTree.EXPECT().IsStateDirty().Return(false).AnyTimes()
 	mockChasmTree.EXPECT().ArchetypeID().Return(chasm.WorkflowArchetypeID).AnyTimes()
-	mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any()).Return(nil).AnyTimes()
+	mockChasmTree.EXPECT().PrepareCloseTransaction(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	mockChasmTree.EXPECT().FinishCloseTransaction(gomock.Any(), gomock.Any()).Return(chasm.NodesMutation{}, nil).AnyTimes()
 	mockChasmTree.EXPECT().ApplyMutation(gomock.Any()).Return(nil).AnyTimes()
 

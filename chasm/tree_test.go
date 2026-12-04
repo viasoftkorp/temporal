@@ -2795,7 +2795,7 @@ func (s *nodeSuite) TestPrepareAndFinishCloseTransaction() {
 					Validate(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(true, nil).Times(2)
 			}
 
-			s.NoError(root.PrepareCloseTransaction(s.T().Context()))
+			s.NoError(root.PrepareCloseTransaction(s.T().Context(), true))
 			s.Zero(s.nodeBackend.NumTasksAdded(), "preparation must not generate physical tasks")
 			s.NotEmpty(root.mutation.UpdatedNodes)
 			s.NotEmpty(root.newTasks, "transaction state must remain available until finishing")
@@ -2816,7 +2816,7 @@ func (s *nodeSuite) TestPrepareAndFinishCloseTransaction() {
 	}
 }
 
-func (s *nodeSuite) TestPrepareCloseTransactionFailureCleansUp() {
+func (s *nodeSuite) TestPrepareCloseTransactionFailure() {
 	root, err := s.newTestTree(nil)
 	s.NoError(err)
 	component := &TestComponent{ComponentData: &protoMessageType{}}
@@ -2827,15 +2827,12 @@ func (s *nodeSuite) TestPrepareCloseTransactionFailureCleansUp() {
 	s.testLibrary.mockPureTaskHandler.EXPECT().
 		Validate(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(false, expectedErr)
 
-	s.ErrorIs(root.PrepareCloseTransaction(s.T().Context()), expectedErr)
+	s.ErrorIs(root.PrepareCloseTransaction(s.T().Context(), true), expectedErr)
 	s.Nil(root.preparedCloseTransaction)
-	s.Empty(root.newTasks)
-	s.Empty(root.mutation.UpdatedNodes)
-	s.False(root.subtreeIsDirty)
 	s.Zero(s.nodeBackend.NumTasksAdded())
 }
 
-func (s *nodeSuite) TestFinishCloseTransactionFailureCleansUp() {
+func (s *nodeSuite) TestFinishCloseTransactionFailure() {
 	root := s.testComponentTree()
 	s.nodeBackend.HandleIsTimeSkippingFeatureEnabled = func(ArchetypeID) bool { return true }
 	s.nodeBackend.HandleGetExecutionInfo = func() *persistencespb.WorkflowExecutionInfo {
@@ -2843,15 +2840,12 @@ func (s *nodeSuite) TestFinishCloseTransactionFailureCleansUp() {
 			Config: &commonpb.TimeSkippingConfig{Enabled: true},
 		}}
 	}
-	s.NoError(root.PrepareCloseTransaction(s.T().Context()))
+	s.NoError(root.PrepareCloseTransaction(s.T().Context(), true))
 	s.logger.(*testlogger.TestLogger).Expect(testlogger.Error, "does not implement TimeSkippingRuntimeGate")
 
-	_, err := root.FinishCloseTransaction(s.T().Context(), true)
+	mutation, err := root.FinishCloseTransaction(s.T().Context(), true)
 	s.ErrorContains(err, "time skipping is not implemented")
-	s.Nil(root.preparedCloseTransaction)
-	s.Empty(root.newTasks)
-	s.Empty(root.mutation.UpdatedNodes)
-	s.False(root.subtreeIsDirty)
+	s.Equal(NodesMutation{}, mutation)
 }
 
 func (s *nodeSuite) TestCloseTransactionPhaseOrdering() {
@@ -2862,13 +2856,45 @@ func (s *nodeSuite) TestCloseTransactionPhaseOrdering() {
 	_, err = root.FinishCloseTransaction(s.T().Context(), true)
 	s.ErrorContains(err, "not prepared")
 
-	s.NoError(root.PrepareCloseTransaction(s.T().Context()))
+	s.NoError(root.PrepareCloseTransaction(s.T().Context(), true))
 	prepared := root.preparedCloseTransaction
 	logger.Expect(testlogger.Error, "CHASM close transaction is already prepared")
-	s.ErrorContains(root.PrepareCloseTransaction(s.T().Context()), "already prepared")
+	s.ErrorContains(root.PrepareCloseTransaction(s.T().Context(), true), "already prepared")
 	s.Same(prepared, root.preparedCloseTransaction)
 	_, err = root.FinishCloseTransaction(s.T().Context(), true)
 	s.NoError(err)
+}
+
+func (s *nodeSuite) TestPassiveCloseTransactionRejectsSpeculativeTransition() {
+	for _, phase := range []string{"Close", "Prepare", "Finish"} {
+		s.Run(phase, func() {
+			root, _ := s.cleanTestComponentTree()
+			ctx := NewMutableContext(s.T().Context(), root)
+			component, err := root.Component(ctx, ComponentRef{})
+			s.NoError(err)
+			component.(*TestComponent).ComponentData = &protoMessageType{CreateRequestId: "speculative"}
+			s.NoError(root.ApplySpeculativeTransition(s.T().Context()))
+			if phase == "Finish" {
+				s.NoError(root.PrepareCloseTransaction(s.T().Context(), true))
+			} else {
+				ctx.AddTask(component, TaskAttributes{}, &TestPureTask{})
+			}
+			s.logger.(*testlogger.TestLogger).Expect(testlogger.Error, "passive transaction cannot persist a pending speculative CHASM transition")
+
+			switch phase {
+			case "Close":
+				_, err = root.CloseTransaction(s.T().Context(), false)
+			case "Prepare":
+				err = root.PrepareCloseTransaction(s.T().Context(), false)
+			case "Finish":
+				_, err = root.FinishCloseTransaction(s.T().Context(), false)
+			default:
+				s.FailNow("unknown close transaction phase")
+			}
+			s.ErrorContains(err, "passive transaction cannot persist a pending speculative CHASM transition")
+			s.ErrorAs(err, new(*serviceerror.Internal))
+		})
+	}
 }
 
 func (s *nodeSuite) TestCloseTransaction_EmptyNode() {
@@ -4486,14 +4512,6 @@ func (s *nodeSuite) TestApplySpeculativeTransition_PendingUntilActiveClose() {
 	version, pending := root.SpeculativeTransitionFailoverVersion()
 	s.True(pending)
 	s.Equal(int64(5), version)
-
-	// A passive close is rejected and leaves the speculative changes in place.
-	_, err = root.CloseTransaction(context.Background(), false)
-	var unavailableErr *serviceerror.Unavailable
-	s.ErrorAs(err, &unavailableErr)
-	_, pending = root.SpeculativeTransitionFailoverVersion()
-	s.True(pending)
-	s.True(root.IsDirty())
 
 	mutations, err := root.CloseTransaction(context.Background(), true)
 	s.NoError(err)
@@ -7767,7 +7785,7 @@ func (s *nodeSuite) TestPrepareCloseTransactionValidatesTimeSkippingTasks() {
 
 			_, err = root.Component(NewMutableContext(s.T().Context(), root), ComponentRef{})
 			s.NoError(err)
-			err = root.PrepareCloseTransaction(s.T().Context())
+			err = root.PrepareCloseTransaction(s.T().Context(), true)
 			if tc.validationErr != nil {
 				s.ErrorIs(err, tc.validationErr)
 				s.Nil(root.preparedCloseTransaction)
@@ -7783,8 +7801,8 @@ func (s *nodeSuite) TestPrepareCloseTransactionValidatesTimeSkippingTasks() {
 				s.Equal(expected, transition)
 				_, err = root.FinishCloseTransaction(s.T().Context(), true)
 				s.NoError(err)
+				s.False(root.IsDirty())
 			}
-			s.False(root.IsDirty())
 		})
 	}
 }

@@ -1347,8 +1347,9 @@ func (s *mutableStateSuite) TestFindNextSkipTargetWithChasmTimers() {
 				}
 			}
 			if tc.workflowTimer != 0 {
-				s.mutableState.pendingTimerInfoIDs["timer"] = &persistencespb.TimerInfo{
-					TimerId: "timer", ExpiryTime: timestamppb.New(baseTime.Add(tc.workflowTimer)),
+				timerID := testvars.New(s).TimerID()
+				s.mutableState.pendingTimerInfoIDs[timerID] = &persistencespb.TimerInfo{
+					TimerId: timerID, ExpiryTime: timestamppb.New(baseTime.Add(tc.workflowTimer)),
 				}
 			}
 			registry := chasm.NewRegistry(s.logger)

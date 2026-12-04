@@ -26,9 +26,7 @@ func (*noopChasmTree) CloseTransactionIfClean(bool) (bool, error) {
 	return true, nil
 }
 
-func (*noopChasmTree) AbortCloseTransaction() {}
-
-func (*noopChasmTree) PrepareCloseTransaction(context.Context) error {
+func (*noopChasmTree) PrepareCloseTransaction(context.Context, bool) error {
 	return nil
 }
 
