@@ -38,7 +38,7 @@ type Failpoint[T any] struct {
 	missRecorder
 
 	value    T
-	callback func() T
+	callback func(arg any) T
 }
 
 type entry interface {
@@ -246,10 +246,24 @@ func (f *Failpoint[T]) Return(value T) {
 // Call makes Execute return fn's result and true. Callbacks may run concurrently, reenter the failpoint,
 // and outlive Disable or reconfiguration.
 func (f *Failpoint[T]) Call(fn func() T) {
-	f.install(ActionCall, 0, func() { f.callback = fn })
+	f.install(ActionCall, 0, func() { f.callback = func(any) T { return fn() } })
 }
 
-func (f *Failpoint[T]) execute(r *Registry, scope Scope) (value T, ok bool) {
+// CallWith passes fn the execution argument, or the zero value of A if the argument is absent or has a
+// different type.
+func (f *Failpoint[T]) CallWith[A any](fn func(A) T) {
+	f.install(ActionCall, 0, func() {
+		f.callback = func(arg any) T {
+			if a, ok := arg.(A); ok {
+				return fn(a)
+			}
+			var zero A
+			return fn(zero)
+		}
+	})
+}
+
+func (f *Failpoint[T]) execute(r *Registry, scope Scope, arg any) (value T, ok bool) {
 	f.mu.Lock()
 	c, fired := f.claimLocked()
 	configured, callback := f.value, f.callback
@@ -261,7 +275,7 @@ func (f *Failpoint[T]) execute(r *Registry, scope Scope) (value T, ok bool) {
 	case ActionReturn, ActionOn:
 		return configured, true
 	case ActionCall:
-		return callback(), true
+		return callback(arg), true
 	default:
 		c.hold()
 	}

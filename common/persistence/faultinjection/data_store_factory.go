@@ -36,7 +36,8 @@ func NewFaultInjectionDatastoreFactory(
 	return &FaultInjectionDataStoreFactory{
 		baseFactory: baseFactory,
 		fiConfig:    fiConfig,
-		injectors:   append([]config.FaultInjector{fiConfig.Injector}, injectors...),
+		//nolint:staticcheck // Preserve support for legacy runtime injection.
+		injectors: append([]config.FaultInjector{fiConfig.Injector}, injectors...),
 	}
 }
 

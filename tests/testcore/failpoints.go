@@ -34,6 +34,25 @@ func InjectFailpointIn[F failpointtest.Injectable[F]](
 	return failpointtest.Inject(t, cluster.host.failpointRegistry, key, scoped...)
 }
 
+// WithFailpoint configures a failpoint before services start. It uses a dedicated cluster because
+// startup runs before a test namespace exists.
+func WithFailpoint[F failpointtest.Injectable[F]](
+	key failpoint.KeyOf[F],
+	configure func(F),
+	opts ...failpointtest.Option,
+) TestOption {
+	return func(o *testOptions) {
+		o.dedicatedCluster = true
+		o.dedicatedReason = "failpoint injected at startup"
+		t := o.t
+		o.clusterOptions = append(o.clusterOptions, func(params *testClusterParams) {
+			params.Failpoints = append(params.Failpoints, func(registry *failpoint.Registry) {
+				configure(failpointtest.Inject(t, registry, key, opts...))
+			})
+		})
+	}
+}
+
 // FailpointRegistry returns the cluster's failpoint registry. On a shared cluster it also holds
 // other tests' failpoints.
 func FailpointRegistry(cluster *TestCluster) *failpoint.Registry {
