@@ -20,6 +20,8 @@ type keyInfo struct {
 	valueType reflect.Type
 }
 
+var errorType = reflect.TypeFor[error]()
+
 // KeyOption changes how a key is declared.
 type KeyOption func(*keyInfo)
 
@@ -30,8 +32,8 @@ func NoChaos(info *keyInfo) {
 	info.noChaos = true
 }
 
-// KeyClass says whether rules can fire a key by pattern. Only a switch can be fired by a
-// rule at all, see KeyInfo.ValueType.
+// KeyClass says whether rules can fire a key by pattern. Only a switch or an error key can be
+// fired by a rule at all, see KeyInfo.ValueType.
 type KeyClass int
 
 const (
@@ -172,7 +174,7 @@ func (k Switch) Trip(registry *Registry, scope ...ScopeValue) bool {
 		return false
 	}
 	registry.markExecuted(k.key.name)
-	fp, ruleFired := registry.resolve(k.key.name, scope, true)
+	fp, ruleFired, _ := registry.resolve(k.key.name, scope, true)
 	if fp == nil {
 		return ruleFired
 	}
@@ -184,17 +186,18 @@ func (k Switch) Trip(registry *Registry, scope ...ScopeValue) bool {
 	return on
 }
 
-// Key is the key of a failpoint that gives a call site a value, such as an error to return. T is
-// the type of the value. Rules fire only switches, so a value key is only fired by the failpoint
-// of a test.
+// Key identifies a failpoint that supplies a value of type T. Rules can fire Key[error].
 type Key[T any] struct {
 	name string
+	// rules is true for a Key[error], whose executions consult the rules. It is set once, so no
+	// execution needs reflection.
+	rules bool
 }
 
 // NewKey declares a value key with the same name and description requirements as NewSwitch.
 func NewKey[T any](name, desc string, opts ...KeyOption) Key[T] {
 	declare(name, desc, reflect.TypeFor[T](), opts)
-	return Key[T]{name: name}
+	return Key[T]{name: name, rules: reflect.TypeFor[T]() == errorType}
 }
 
 // Name returns the failpoint name.
@@ -218,13 +221,9 @@ func (k Key[T]) NewFailpoint() *Failpoint[T] {
 	return &Failpoint[T]{name: k.name}
 }
 
-// Execute returns the value that the failpoint for the scope sets, and true. It returns the zero
-// value and false if no failpoint applies, the failpoint is off, or its action does not set a
-// value: Pause and Block hold the execution first. Failpoints are chosen as Switch.Trip chooses
-// them, but no rules apply.
-//
-// A nil Registry has no failpoints. A registry records that the key was executed, see
-// Registry.NeverExecuted.
+// Execute selects a registration as Trip does and returns a supplied value and true. Without a
+// registration, Key[error] may return a rule's error. Otherwise it returns the zero value and false
+// after any Block or Pause.
 func (k Key[T]) Execute(registry *Registry, scope ...ScopeValue) (value T, ok bool) {
 	return k.ExecuteWith(registry, nil, scope...)
 }
@@ -235,8 +234,13 @@ func (k Key[T]) ExecuteWith(registry *Registry, arg any, scope ...ScopeValue) (v
 		return value, false
 	}
 	registry.markExecuted(k.name)
-	fp, _ := registry.resolve(k.name, scope, false)
+	fp, ruleFired, ruleErr := registry.resolve(k.name, scope, k.rules)
 	if fp == nil {
+		if ruleFired {
+			// Only a Key[error] consults rules, so T is error.
+			value, ok = any(ruleErr).(T)
+			return value, ok
+		}
 		return value, false
 	}
 	typed, isTyped := fp.(*Failpoint[T])

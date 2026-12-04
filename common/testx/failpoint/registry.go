@@ -177,10 +177,7 @@ func (r *Registry) noteMisses(name string, scope Scope) {
 	}
 }
 
-// resolve returns the failpoint that applies to the execution of name in scope, which the caller
-// executes. If none applies and rules is true, the first rule that matches decides instead, and
-// ruleFired reports whether it fires.
-func (r *Registry) resolve(name string, scope Scope, rules bool) (fp entry, ruleFired bool) {
+func (r *Registry) resolve(name string, scope Scope, rules bool) (fp entry, ruleFired bool, ruleErr error) {
 	derive := r.deriveFunc()
 	matchScope, derived := scope, false
 	fp, incomplete := r.lookup(name, matchScope, derive != nil)
@@ -191,13 +188,14 @@ func (r *Registry) resolve(name string, scope Scope, rules bool) (fp entry, rule
 		fp, _ = r.lookup(name, matchScope, false)
 	}
 	if fp != nil {
-		return fp, false
+		return fp, false, nil
 	}
 	r.noteMisses(name, scope)
 	if !rules {
-		return nil, false
+		return nil, false, nil
 	}
-	return nil, r.fireRule(name, scope, matchScope, derived, derive)
+	ruleFired, ruleErr = r.fireRule(name, scope, matchScope, derived, derive)
+	return nil, ruleFired, ruleErr
 }
 
 // Set registers fp for its key and matcher, replacing the failpoint registered for the same key
@@ -273,12 +271,11 @@ func (r *Registry) Delete(key AnyKey, matcher Matcher) {
 // The first rule that matches the key and the scope decides, even if it did not activate the key. A
 // rule with an ActivationProbability of 0 therefore keeps a key out of the rules after it.
 //
-// SetRules returns an error for a rule that an earlier rule always decides first, such as an exact
-// key after a pattern that matches it, since it could never fire.
+// SetRules rejects rules shadowed by an earlier rule of the same kind.
 //
 // SetRules changes nothing and returns an error if a rule is invalid: an empty key, a probability
-// outside [0, 1], a key that is neither a pattern nor declared, or the same key and scope as
-// another rule. A pattern that matches no key is valid. An empty RuleSet clears the rules.
+// outside its valid range, or another validation failure. Patterns may match no keys. An empty RuleSet
+// clears the rules.
 //
 // A rule equal to one in the previous list keeps its execution counters, unless the seed changes.
 // Any other rule starts with fresh counters and fresh activation decisions.
@@ -314,14 +311,12 @@ func (r *Registry) ClearRules(set RuleSet) bool {
 	return true
 }
 
-// fireRule reports whether the first rule that matches the key name and the scope fires. The rules
-// match matchScope. The first rule that could match by filling in missing dimensions derives it.
-// The counter is selected by scope, whatever the derivation adds.
-func (r *Registry) fireRule(name string, scope, matchScope Scope, derived bool, derive func(Scope) Scope) bool {
+// Rules match using the derived scope and count executions in the original scope.
+func (r *Registry) fireRule(name string, scope, matchScope Scope, derived bool, derive func(Scope) Scope) (bool, error) {
 	list := r.rules.Load()
 	// A zero Switch has no name, which a pattern would otherwise match.
 	if list == nil || name == "" {
-		return false
+		return false, nil
 	}
 	for _, c := range list.candidates(keyName(name)) {
 		if !derived && derive != nil && c.rule.Scope.missingFrom(matchScope) {
@@ -331,7 +326,7 @@ func (r *Registry) fireRule(name string, scope, matchScope Scope, derived bool, 
 			return c.fire(list.seed, scope)
 		}
 	}
-	return false
+	return false, nil
 }
 
 func (r *Registry) markExecuted(name string) {

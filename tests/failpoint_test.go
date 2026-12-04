@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -79,6 +80,37 @@ func (s *failpointSuite) TestChaosRules() {
 		s.AwaitTrue(trippedForID, 10*time.Second, 50*time.Millisecond)
 		s.True(matching.SkipSyncMatch.Trip(registry, nameOnly...))
 		s.False(matching.SkipSyncMatch.Trip(registry, failpointscope.Scope("", "elsewhere")...))
+	})
+
+	s.RunSequential("an error rule fails the persistence method of the namespace, and removing it restores it", func(s *failpointSuite) {
+		start := func(ctx context.Context) error {
+			_, err := env.FrontendClient().StartWorkflowExecution(ctx, &workflowservice.StartWorkflowExecutionRequest{
+				RequestId:    uuid.NewString(),
+				Namespace:    name,
+				WorkflowId:   uuid.NewString(),
+				WorkflowType: &commonpb.WorkflowType{Name: "failpoint-test"},
+				TaskQueue:    &taskqueuepb.TaskQueue{Name: env.Tv().TaskQueue().Name, Kind: enumspb.TASK_QUEUE_KIND_NORMAL},
+			})
+			return err
+		}
+		env.OverrideDynamicConfig(dynamicconfig.TestingFailpointRules, failpoint.RuleSetSpec{
+			Rules: []failpoint.RuleSpec{{
+				Key:                   faultinjection.FailpointKey(config.ExecutionStoreName, "CreateWorkflowExecution").Name(),
+				Scope:                 map[string]string{"namespace": name},
+				ActivationProbability: new(1.0),
+				Errors:                map[string]*float64{"Unavailable": new(1.0)},
+			}},
+		})
+		s.Await(func(s *failpointSuite) {
+			var unavailable *serviceerror.Unavailable
+			s.ErrorAs(start(s.Context()), &unavailable)
+			s.ErrorContains(unavailable, "injected by a failpoint rule")
+		}, 10*time.Second, 50*time.Millisecond)
+
+		env.OverrideDynamicConfig(dynamicconfig.TestingFailpointRules, failpoint.RuleSetSpec{})
+		s.Await(func(s *failpointSuite) {
+			s.NoError(start(s.Context()))
+		}, 10*time.Second, 50*time.Millisecond)
 	})
 
 	s.RunSequential("a rule for a key pattern replaces it", func(s *failpointSuite) {
