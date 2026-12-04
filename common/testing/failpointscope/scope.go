@@ -16,10 +16,14 @@ var (
 	Namespace   = failpoint.NewDimension("namespace")
 )
 
+// RPCMethod is the full gRPC method name or the HTTP method and original escaped path,
+// such as "POST /a%2Fb/c".
+var RPCMethod = failpoint.NewDimension("rpcMethod")
+
 // RuleDimensions are the dimensions a failpoint rule's scope can name. "namespace" limits a rule to
 // executions in the namespace with that name. Call sites report it by name or, if they know only
 // the ID, through the namespace cache.
-var RuleDimensions = map[string]failpoint.Dimension{"namespace": Namespace}
+var RuleDimensions = map[string]failpoint.Dimension{"namespace": Namespace, "rpcMethod": RPCMethod}
 
 // Module adds the namespace derivers to the failpoint registry.
 var Module = fx.Invoke(func(lc fx.Lifecycle, failpoints *failpoint.Registry, namespaces namespace.Registry) {

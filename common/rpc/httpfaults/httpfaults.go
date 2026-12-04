@@ -3,80 +3,67 @@ package httpfaults
 
 import (
 	"errors"
-	"fmt"
-	"io"
 	"net/http"
-	"strings"
 
-	"go.temporal.io/server/common/rpc/faultinjection"
+	"go.temporal.io/server/common/namespace"
+	"go.temporal.io/server/common/testing/failpointscope"
+	"go.temporal.io/testx/failpoint"
 )
 
-// Scope identifies a namespace for fault matching.
-type Scope = faultinjection.Scope
-
-// Request contains an HTTP request and its namespace scope.
-type Request struct {
-	Raw *http.Request
-	Scope
-}
-
-func (r *Request) FaultScope() Scope { return r.Scope }
-
-type (
-	// Outcome defines the result of a matched HTTP fault.
-	Outcome = faultinjection.Outcome[*http.Response]
-	// RequestCallback checks a request before the HTTP call.
-	RequestCallback = faultinjection.RequestCallback[*Request, *http.Response]
-	// ResponseCallback checks a result after the HTTP call.
-	ResponseCallback = faultinjection.ResponseCallback[*Request, *http.Response]
-	// Generator checks for faults before and after an HTTP call.
-	Generator = faultinjection.Generator[*Request, *http.Response]
-	// Hooks installs callbacks outside the generator.
-	Hooks = faultinjection.Hooks[*Request, *http.Response]
-	// CallbackGenerator stores HTTP callbacks in the shared fault registry.
-	CallbackGenerator = faultinjection.CallbackGenerator[*Request, *http.Response]
+var (
+	Request = failpoint.NewKey[error]("http.request",
+		"Returns a transport error before an outbound HTTP call, skipping the call.")
+	Response = failpoint.NewKey[error]("http.response",
+		"Returns a transport error in place of an outbound HTTP call's result after it ran.")
 )
 
-// NewCallbackGenerator returns a callback generator.
-func NewCallbackGenerator() *CallbackGenerator {
-	return faultinjection.NewCallbackGenerator[*Request, *http.Response]()
+// Result is the argument supplied to callbacks on Response.
+type Result struct {
+	Request  *http.Request
+	Response *http.Response
+	Err      error
 }
 
-// NewCallbackGeneratorWithHooks returns a callback generator that uses hooks.
-func NewCallbackGeneratorWithHooks(hooks Hooks) *CallbackGenerator {
-	return faultinjection.NewCallbackGeneratorWithHooks[*Request, *http.Response](hooks)
+// Wrapper applies failpoints to outbound HTTP calls.
+type Wrapper struct {
+	registry *failpoint.Registry
 }
 
-// Wrap applies faults before and after an HTTP call. A nil generator returns inner as is.
-func Wrap(
-	generator Generator,
-	scope Scope,
+func NewWrapper(registry *failpoint.Registry) Wrapper {
+	return Wrapper{registry: registry}
+}
+
+// Wrap applies faults before and after an HTTP call. A wrapper without a registry returns inner as is.
+func (w Wrapper) Wrap(
+	namespaceID namespace.ID,
 	inner func(*http.Request) (*http.Response, error),
 ) func(*http.Request) (*http.Response, error) {
-	if generator == nil {
+	if w.registry == nil {
 		return inner
 	}
 	return func(req *http.Request) (*http.Response, error) {
-		wrapped := &Request{Raw: req, Scope: scope}
-		operation := req.Method + " " + req.URL.Path
-
-		if outcome := generator.GenerateRequest(req.Context(), operation, wrapped); outcome != nil {
-			return outcome.Response, outcome.Error
+		// Callback routing can rewrite the path. Both keys match the original path.
+		scope := requestScope(namespaceID, req)
+		if fault, _ := Request.ExecuteWith(w.registry, req, scope...); fault != nil {
+			return nil, fault
 		}
 
 		resp, err := inner(req)
-		if outcome := generator.GenerateResponse(req.Context(), operation, wrapped, resp, err); outcome != nil {
-			return applyOutcome(resp, outcome)
+
+		result := Result{Request: req, Response: resp, Err: err}
+		if fault, _ := Response.ExecuteWith(w.registry, result, scope...); fault != nil {
+			// The caller no longer owns the discarded response body.
+			if closeErr := closeResponse(resp); closeErr != nil {
+				fault = errors.Join(fault, closeErr)
+			}
+			return nil, fault
 		}
 		return resp, err
 	}
 }
 
-func applyOutcome(original *http.Response, outcome *Outcome) (*http.Response, error) {
-	if original == outcome.Response {
-		return outcome.Response, outcome.Error
-	}
-	return outcome.Response, errors.Join(outcome.Error, closeResponse(original))
+func requestScope(namespaceID namespace.ID, req *http.Request) failpoint.Scope {
+	return append(failpointscope.Scope(namespaceID, ""), failpointscope.RPCMethod.Is(req.Method+" "+req.URL.EscapedPath()))
 }
 
 func closeResponse(resp *http.Response) error {
@@ -84,15 +71,4 @@ func closeResponse(resp *http.Response) error {
 		return nil
 	}
 	return resp.Body.Close()
-}
-
-// NewResponse returns a synthetic HTTP response.
-func NewResponse(status int, body string) *http.Response {
-	return &http.Response{
-		StatusCode:    status,
-		Status:        fmt.Sprintf("%d %s", status, http.StatusText(status)),
-		Header:        make(http.Header),
-		Body:          io.NopCloser(strings.NewReader(body)),
-		ContentLength: int64(len(body)),
-	}
 }
