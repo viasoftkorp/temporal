@@ -38,6 +38,10 @@ type Registry struct {
 	configured atomic.Bool
 	// Only the first execution of a name writes to this map, keeping repeated executions lock-free.
 	executed syncMap[string, struct{}]
+
+	observersMu sync.Mutex
+	// observers is nil without observers; Observe replaces it as a whole, under observersMu.
+	observers atomic.Pointer[[]*observer]
 }
 
 // NewRegistry creates a new failpoint registry for testing.
@@ -293,7 +297,7 @@ func (r *Registry) SetRules(set RuleSet) error {
 	case len(set.Rules) == 0:
 		r.rules.Store(nil)
 	case !prev.sameAs(set):
-		r.rules.Store(newRuleList(set, prev))
+		r.rules.Store(newRuleList(r, set, prev))
 	default:
 	}
 	return nil
@@ -323,7 +327,7 @@ func (r *Registry) fireRule(name string, scope, matchScope Scope, derived bool, 
 			matchScope, derived = derive(slices.Clone(scope)), true
 		}
 		if c.rule.Scope.matches(matchScope) {
-			return c.fire(list.seed, scope)
+			return c.fire(list, name, scope)
 		}
 	}
 	return false, nil

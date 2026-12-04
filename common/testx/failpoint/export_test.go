@@ -27,3 +27,5 @@ func UndeclaredSwitch(name string) Switch {
 func UndeclaredKey[T any](name string) Key[T] {
 	return Key[T]{name: name}
 }
+
+const ObserverQueueSize = observerQueueSize
