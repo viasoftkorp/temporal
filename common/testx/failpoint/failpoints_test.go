@@ -603,6 +603,22 @@ func (s *failpointSuite) TestTrip() {
 			scope:      failpoint.Scope{tenant.Is("t1"), region.Is("eu")},
 			want:       true,
 		},
+		{
+			name:       "every pair of the matcher is in the scope",
+			registered: []failpoint.Matcher{tenant.Matches("t1").And(region.Matches("eu"))},
+			scope:      failpoint.Scope{region.Is("eu"), tenant.Is("t1")},
+			want:       true,
+		},
+		{
+			name:       "one pair of the matcher is not in the scope",
+			registered: []failpoint.Matcher{tenant.Matches("t1").And(region.Matches("eu"))},
+			scope:      failpoint.Scope{tenant.Is("t1"), region.Is("us")},
+		},
+		{
+			name:       "one pair of the matcher is missing from the scope",
+			registered: []failpoint.Matcher{tenant.Matches("t1").And(region.Matches("eu"))},
+			scope:      failpoint.Scope{tenant.Is("t1")},
+		},
 	} {
 		s.Run(tc.name, func(s *failpointSuite) {
 			registry := failpoint.NewRegistry()
@@ -620,6 +636,55 @@ func (s *failpointSuite) TestTrip() {
 
 		s.False(testSwitch.Trip(registry, tenant.Is("t1")))
 		s.True(testSwitch.Trip(registry, tenant.Is("t2")))
+	})
+
+	s.Run("the failpoint with the most matching pairs applies", func(s *failpointSuite) {
+		byTenant, byRegion := tenant.Matches("t1"), region.Matches("eu")
+		both := byTenant.And(byRegion)
+		fullScope := failpoint.Scope{tenant.Is("t1"), region.Is("eu")}
+		for _, tc := range []struct {
+			name       string
+			registered []failpoint.Matcher
+			scope      failpoint.Scope
+			want       int
+		}{
+			{
+				name:       "two pairs registered second",
+				registered: []failpoint.Matcher{byTenant, both},
+				scope:      fullScope,
+				want:       2,
+			},
+			{
+				name:       "two pairs registered first",
+				registered: []failpoint.Matcher{both, byTenant},
+				scope:      fullScope,
+				want:       1,
+			},
+			{
+				name:       "the first registered wins a tie",
+				registered: []failpoint.Matcher{byTenant, byRegion},
+				scope:      fullScope,
+				want:       1,
+			},
+			{
+				name:       "a failpoint with a missing pair does not apply",
+				registered: []failpoint.Matcher{both, byTenant},
+				scope:      failpoint.Scope{tenant.Is("t1")},
+				want:       2,
+			},
+		} {
+			s.Run(tc.name, func(s *failpointSuite) {
+				registry := failpoint.NewRegistry()
+				for i, matcher := range tc.registered {
+					fp := failpoint.New(intKey)
+					fp.Return(i + 1)
+					registry.Set(fp, matcher)
+				}
+				value, ok := intKey.Execute(registry, tc.scope...)
+				s.True(ok)
+				s.Equal(tc.want, value)
+			})
+		}
 	})
 
 	s.Run("ignores the failpoints of other keys", func(s *failpointSuite) {
@@ -660,6 +725,18 @@ func (s *failpointSuite) TestTripWithScopeDerivers() {
 		registry.Set(other, tenant.Matches("t1"))
 		s.True(deriveSwitch.Trip(registry, tenant.Is("t2")), "falls back to the failpoint without a matcher")
 		s.Zero(calls.Load(), "the scope has a tenant, so the tenant matcher needs no derivation")
+	})
+
+	s.Run("derives the missing pair of a two-pair matcher", func(s *failpointSuite) {
+		var calls atomic.Int32
+		registry := failpoint.NewRegistry()
+		registry.AddScopeDerivers(regionDeriver(&calls))
+		fp := failpoint.New(deriveSwitch).On()
+		registry.Set(fp, tenant.Matches("t1").And(region.Matches("r1")))
+
+		s.True(deriveSwitch.Trip(registry, tenant.Is("t1")))
+		s.False(deriveSwitch.Trip(registry, tenant.Is("t2")))
+		s.EqualValues(1, calls.Load())
 	})
 
 	s.Run("lets a Lookup register failpoints", func(s *failpointSuite) {
@@ -723,6 +800,53 @@ func (s *failpointSuite) TestTripWithScopeDerivers() {
 		s.Equal("1111", sequence(registry, deriveSwitch, 4, tenant.Is("t1")))
 		s.Zero(calls.Load())
 	})
+
+	s.Run("skips derivation for a rule whose reported pair mismatches", func(s *failpointSuite) {
+		var calls atomic.Int32
+		registry := failpoint.NewRegistry()
+		registry.AddScopeDerivers(regionDeriver(&calls))
+		s.NoError(registry.SetRules(failpoint.RuleSet{Seed: 1, Rules: []failpoint.Rule{
+			{Key: "derive.*", Scope: tenant.Matches("t1").And(region.Matches("r1")), ActivationProbability: 1, Probability: 1},
+		}}))
+		s.False(deriveSwitch.Trip(registry, tenant.Is("t2")))
+		s.Zero(calls.Load())
+	})
+}
+
+func (s *failpointSuite) TestFailpointPrecedence() {
+	byTenant := tenant.Matches("t1")
+	byRegion := region.Matches("r1")
+	byTenantAndRegion := byTenant.And(byRegion)
+	byTenantAndZone := byTenant.And(zone.Matches("z1"))
+	for _, tc := range []struct {
+		name        string
+		first       failpoint.Matcher
+		second      failpoint.Matcher
+		want        int
+		wantLookups int32
+	}{
+		{"a derived pair lets the more specific matcher win", byTenant, byTenantAndRegion, 2, 1},
+		{"skips derivation for a matcher that cannot outrank the match", byRegion, byTenantAndZone, 2, 0},
+		{"a derived pair wins a tie by registration order", byRegion, byTenant, 1, 1},
+		{"an earlier match keeps a tie without deriving", byTenant, byRegion, 1, 0},
+		{"a derived pair beats the unscoped fallback", failpoint.AnyScope, byRegion, 2, 1},
+	} {
+		s.Run(tc.name, func(s *failpointSuite) {
+			var calls atomic.Int32
+			registry := failpoint.NewRegistry()
+			registry.AddScopeDerivers(regionDeriver(&calls))
+			for i, matcher := range []failpoint.Matcher{tc.first, tc.second} {
+				fp := failpoint.New(intKey)
+				fp.Return(i + 1)
+				registry.Set(fp, matcher)
+			}
+
+			value, ok := intKey.Execute(registry, tenant.Is("t1"), zone.Is("z1"))
+			s.True(ok)
+			s.Equal(tc.want, value)
+			s.Equal(tc.wantLookups, calls.Load())
+		})
+	}
 }
 
 func (s *failpointSuite) TestAddScopeDerivers() {

@@ -134,27 +134,34 @@ func (r *Registry) deriveFunc() func(Scope) Scope {
 	}
 }
 
-// lookup returns the failpoint that applies to the execution of name in scope. It takes a
-// registration whose matcher matches the scope before one that matches any scope, even if the
-// failpoint of the first is off. If canDerive, it also reports whether a registration that
-// precedes the result has a matcher on a dimension that the scope lacks, so deriving the scope
-// could change the result.
+// lookup prefers the most specific match, then the earliest registration, even if disabled. It requests
+// derivation only when another registration could win.
 func (r *Registry) lookup(name string, scope Scope, canDerive bool) (_ entry, incomplete bool) {
 	if !r.mayFire.Load() {
 		return nil, false
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	var fallback entry
+	var fallback, best entry
+	bestPairs, missingPairs := 0, 0
 	for _, reg := range r.failpoints[name] {
+		pairs := reg.matcher.n
 		switch {
 		case reg.matcher.any():
 			fallback = reg.entry
 		case reg.matcher.matches(scope):
-			return reg.entry, incomplete
+			if pairs > bestPairs {
+				best, bestPairs = reg.entry, pairs
+			}
+		case canDerive && pairs > max(bestPairs, missingPairs) && reg.matcher.missingFrom(scope):
+			missingPairs = pairs
 		default:
-			incomplete = incomplete || (canDerive && reg.matcher.missingFrom(scope))
 		}
+	}
+	// A missing matcher tied with the best match was registered before it.
+	incomplete = missingPairs > 0 && missingPairs >= bestPairs
+	if best != nil {
+		return best, incomplete
 	}
 	return fallback, incomplete
 }
@@ -308,9 +315,8 @@ func (r *Registry) ClearRules(set RuleSet) bool {
 }
 
 // fireRule reports whether the first rule that matches the key name and the scope fires. The rules
-// match matchScope, which is scope if the execution was not derived; the first rule with a matcher
-// on a dimension that matchScope lacks derives it. The counter is selected by scope, whatever the
-// derivation adds.
+// match matchScope. The first rule that could match by filling in missing dimensions derives it.
+// The counter is selected by scope, whatever the derivation adds.
 func (r *Registry) fireRule(name string, scope, matchScope Scope, derived bool, derive func(Scope) Scope) bool {
 	list := r.rules.Load()
 	// A zero Switch has no name, which a pattern would otherwise match.

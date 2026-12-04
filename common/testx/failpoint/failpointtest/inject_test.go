@@ -98,6 +98,20 @@ func (s *injectSuite) TestInject() {
 		s.False(rec.failed)
 	})
 
+	s.Run("Scoped twice limits the failpoint to both", func(s *injectSuite) {
+		registry := failpoint.NewRegistry()
+		region := failpoint.NewDimension("region")
+		rec := &recordingTB{}
+		failpointtest.Inject(rec, registry, injectKey,
+			failpointtest.Scoped(tenant.Matches("t1")), failpointtest.Scoped(region.Matches("eu"))).On()
+
+		s.True(injectKey.Trip(registry, tenant.Is("t1"), region.Is("eu")))
+		s.False(injectKey.Trip(registry, tenant.Is("t1"), region.Is("us")))
+		s.False(injectKey.Trip(registry, tenant.Is("t2"), region.Is("eu")))
+		rec.finish()
+		s.False(rec.failed)
+	})
+
 	s.Run("Scoped limits the failpoint to the scope", func(s *injectSuite) {
 		registry := failpoint.NewRegistry()
 		rec := &recordingTB{TB: s.T()}
