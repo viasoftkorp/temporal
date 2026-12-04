@@ -29,9 +29,9 @@ type Registry struct {
 	rules atomic.Pointer[ruleList]
 
 	deriversMu sync.Mutex
-	// derivers holds the scope derivers, nil while there are none. addDeriver replaces it as a
+	// derivers holds the scope derivers, nil while there are none. updateDerivers replaces it as a
 	// whole, under deriversMu.
-	derivers atomic.Pointer[[]*deriver]
+	derivers atomic.Pointer[[]*deriverSet]
 }
 
 // NewRegistry creates a new failpoint registry for testing.
@@ -57,54 +57,21 @@ func (r *Registry) Get(key Switch, matcher Matcher) *SwitchFailpoint {
 	return nil
 }
 
-// deriver is a hook of addDeriver. It is a pointer so that removing it finds it again.
-type deriver struct {
-	derive func(Scope) Scope
+// deriverSet is the derivers of one AddScopeDerivers call. Its pointer identifies the call for removal.
+type deriverSet struct {
+	derivers []Deriver
 }
 
-// addDeriver adds a hook that is called with each scope to derive. It returns a function that
-// removes it, which is safe to call more than once.
-func (r *Registry) addDeriver(derive func(Scope) Scope) (remove func()) {
-	c := &deriver{derive: derive}
-	r.deriversMu.Lock()
-	defer r.deriversMu.Unlock()
-	var next []*deriver
-	if cur := r.derivers.Load(); cur != nil {
-		next = slices.Clone(*cur)
-	}
-	next = append(next, c)
-	r.derivers.Store(&next)
-	return func() {
-		r.deriversMu.Lock()
-		defer r.deriversMu.Unlock()
-		cur := r.derivers.Load()
-		if cur == nil {
-			return
-		}
-		var rest []*deriver
-		for _, o := range *cur {
-			if o != c {
-				rest = append(rest, o)
-			}
-		}
-		if len(rest) == 0 {
-			r.derivers.Store(nil)
-			return
-		}
-		r.derivers.Store(&rest)
-	}
-}
-
-// AddScopeDerivers adds derivers that add the pairs of an execution's scope that its call site did
-// not know, so that a failpoint or rule whose matcher is on another dimension can match. They run
-// in the order given, each on the result of the previous one. It returns a function that removes
-// them, which is safe to call more than once. It panics for a deriver without a Lookup or with the
-// same dimension for From and To, and for one that adds the pair that an earlier deriver reads,
-// which that deriver could then not use. Two derivers that are each other's reverse are allowed.
+// AddScopeDerivers registers derivers and returns a function that removes them again. The function
+// can be called more than once.
 //
-// The derivers run only when a matcher needs a dimension that the scope lacks, and without a lock
-// of the registry, so a Lookup must be fast and must not block. Rules count an execution in the
-// scope of its call site, not the derived one.
+// The derivers run in the order given, so one that reads a dimension that another adds must come
+// after it. AddScopeDerivers panics if one comes before such a deriver, unless the two are each
+// other's reverse.
+//
+// A Lookup runs without the lock of the registry and must not block. Derivation only runs when it
+// can change which failpoint or rule matches, and rules count an execution in the scope that its
+// call site reported, not in the derived one.
 func (r *Registry) AddScopeDerivers(derivers ...Deriver) (remove func()) {
 	for i, d := range derivers {
 		if d.Lookup == nil || d.From == d.To || d.From == (Dimension{}) {
@@ -118,23 +85,40 @@ func (r *Registry) AddScopeDerivers(derivers ...Deriver) (remove func()) {
 			}
 		}
 	}
-	return r.addDeriver(func(scope Scope) Scope {
-		for _, d := range derivers {
-			scope = d.Derive(scope)
-		}
-		return scope
-	})
+	set := &deriverSet{derivers: derivers}
+	r.updateDerivers(func(sets []*deriverSet) []*deriverSet { return append(sets, set) })
+	return func() {
+		r.updateDerivers(func(sets []*deriverSet) []*deriverSet {
+			return slices.DeleteFunc(sets, func(o *deriverSet) bool { return o == set })
+		})
+	}
 }
 
-// deriveFunc returns the function that applies the hooks, nil if there are none.
+// updateDerivers replaces the list of derivers, so executions that read it need no lock.
+func (r *Registry) updateDerivers(update func([]*deriverSet) []*deriverSet) {
+	r.deriversMu.Lock()
+	defer r.deriversMu.Unlock()
+	var sets []*deriverSet
+	if cur := r.derivers.Load(); cur != nil {
+		sets = slices.Clone(*cur)
+	}
+	if sets = update(sets); len(sets) == 0 {
+		r.derivers.Store(nil)
+		return
+	}
+	r.derivers.Store(&sets)
+}
+
 func (r *Registry) deriveFunc() func(Scope) Scope {
 	list := r.derivers.Load()
 	if list == nil {
 		return nil
 	}
 	return func(scope Scope) Scope {
-		for _, c := range *list {
-			scope = c.derive(scope)
+		for _, set := range *list {
+			for _, d := range set.derivers {
+				scope = d.Derive(scope)
+			}
 		}
 		return scope
 	}
@@ -271,6 +255,7 @@ func (r *Registry) SetRules(set RuleSet) error {
 		r.rules.Store(nil)
 	case !prev.sameAs(set):
 		r.rules.Store(newRuleList(set, prev))
+	default:
 	}
 	return nil
 }
