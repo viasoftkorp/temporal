@@ -615,6 +615,7 @@ func WorkerServiceProvider(
 // ApplyClusterMetadataConfigProvider performs a config check against the configured persistence store for cluster metadata.
 // If there is a mismatch, the persisted values take precedence and will be written over in the config objects.
 // This is to keep this check hidden from downstream calls.
+// Cluster metadata is initialized during Fx construction, before the lifecycle hook loads dynamic failpoint rules.
 // TODO: move this to cluster.fx
 func ApplyClusterMetadataConfigProvider(
 	logger log.Logger,
@@ -625,6 +626,7 @@ func ApplyClusterMetadataConfigProvider(
 	customVisibilityStoreFactory visibility.VisibilityStoreFactory,
 	metricsHandler metrics.Handler,
 	serializer serialization.Serializer,
+	failpointRegistry *failpoint.Registry,
 ) (*cluster.Config, config.Persistence, error) {
 	ctx := context.TODO()
 	logger = log.With(logger, tag.ComponentMetadataInitializer)
@@ -639,6 +641,7 @@ func ApplyClusterMetadataConfigProvider(
 		metricsHandler,
 		telemetry.NoopTracerProvider,
 		serializer,
+		failpointRegistry,
 	)
 	factory := persistenceFactoryProvider(persistenceClient.NewFactoryParams{
 		DataStoreFactory:           dataStoreFactory,

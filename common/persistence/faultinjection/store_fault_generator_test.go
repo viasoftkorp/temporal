@@ -11,6 +11,9 @@ import (
 	"go.temporal.io/server/common/config"
 	"go.temporal.io/server/common/persistence"
 	"go.temporal.io/server/common/persistence/mock"
+	"go.temporal.io/testx/failpoint"
+	"go.temporal.io/testx/failpoint/failpointtest"
+	"go.temporal.io/testx/parallelsuite"
 	"go.uber.org/mock/gomock"
 )
 
@@ -25,7 +28,7 @@ func TestFaultInjection_DataStoreFactory_CreateErr(t *testing.T) {
 	errCreate := errors.New("error creating QueueV2")
 	dataStoreFactory.EXPECT().NewQueueV2().Return(nil, errCreate)
 
-	factory := NewFaultInjectionDatastoreFactory(&config.FaultInjection{}, dataStoreFactory)
+	factory := NewFaultInjectionDatastoreFactory(&config.FaultInjection{}, dataStoreFactory, nil)
 
 	_, err := factory.NewQueueV2()
 	assert.ErrorIs(t, err, errCreate)
@@ -88,7 +91,7 @@ func TestFaultInjection_Inject(t *testing.T) {
 
 			ctrl := gomock.NewController(t)
 			baseFactory := mock.NewMockDataStoreFactory(ctrl)
-			factory := NewFaultInjectionDatastoreFactory(faultInjectionConfig, baseFactory)
+			factory := NewFaultInjectionDatastoreFactory(faultInjectionConfig, baseFactory, nil)
 			baseQueue := mock.NewMockQueueV2(ctrl)
 			baseFactory.EXPECT().NewQueueV2().Return(baseQueue, nil)
 
@@ -141,7 +144,7 @@ func TestFaultInjection_StoreNotConfigured(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	baseFactory := mock.NewMockDataStoreFactory(ctrl)
-	factory := NewFaultInjectionDatastoreFactory(faultInjectionConfig, baseFactory)
+	factory := NewFaultInjectionDatastoreFactory(faultInjectionConfig, baseFactory, nil)
 	baseQueue := mock.NewMockQueueV2(ctrl)
 	baseFactory.EXPECT().NewQueueV2().Return(baseQueue, nil)
 
@@ -162,4 +165,99 @@ func TestFaultInjection_StoreNotConfigured(t *testing.T) {
 	resp2, err := e.CreateWorkflowExecution(context.Background(), nil)
 	require.NoError(t, err)
 	require.NotNil(t, resp2)
+}
+
+type storeFaultInjectorSuite struct {
+	parallelsuite.Suite[*storeFaultInjectorSuite]
+}
+
+func TestStoreFaultInjectorSuite(t *testing.T) {
+	parallelsuite.Run(t, &storeFaultInjectorSuite{})
+}
+
+func (s *storeFaultInjectorSuite) TestRuntimeInjectorPrecedence() {
+	request := &persistence.GetWorkflowExecutionRequest{NamespaceID: "ns"}
+	var calls []string
+	record := func(name string, err error) config.FaultInjector {
+		return func(target config.FaultInjectionTarget) error {
+			s.Equal(config.FaultInjectionTarget{Store: config.ExecutionStoreName, Method: "GetWorkflowExecution", Request: request}, target)
+			calls = append(calls, name)
+			return err
+		}
+	}
+	errExtra := errors.New("extra")
+
+	ctrl := gomock.NewController(s.T())
+	baseFactory := mock.NewMockDataStoreFactory(ctrl)
+	baseStore := mock.NewMockExecutionStore(ctrl)
+	baseFactory.EXPECT().NewExecutionStore().Return(baseStore, nil)
+
+	factory := NewFaultInjectionDatastoreFactory(
+		&config.FaultInjection{Injector: record("config", nil)}, //nolint:staticcheck // Tests the deprecated config injector.
+		baseFactory,
+		nil,
+		record("first", nil),
+		nil,
+		record("second", errExtra),
+		record("third", nil),
+	)
+	store, err := factory.NewExecutionStore()
+	s.NoError(err)
+
+	_, err = store.GetWorkflowExecution(s.Context(), request)
+	s.ErrorIs(err, errExtra)
+	s.Equal([]string{"config", "first", "second"}, calls)
+}
+
+func (s *storeFaultInjectorSuite) TestAfterHookWithExecuteAndTimeout() {
+	errStore := errors.New("store failed")
+	errInjected := errors.New("injected")
+	request := &persistence.InternalCreateWorkflowExecutionRequest{}
+	response := &persistence.InternalCreateWorkflowExecutionResponse{}
+	for _, tc := range []struct {
+		name     string
+		storeErr error
+		afterErr error
+		wantErr  error
+		wantResp *persistence.InternalCreateWorkflowExecutionResponse
+	}{
+		{name: "after error overrides timeout", afterErr: errInjected, wantErr: errInjected},
+		{name: "after error overrides store error", storeErr: errStore, afterErr: errInjected, wantErr: errInjected},
+		{name: "timeout after store success", wantResp: response},
+		{name: "store error overrides timeout", storeErr: errStore, wantErr: errStore, wantResp: response},
+	} {
+		s.Run(tc.name, func(s *storeFaultInjectorSuite) {
+			registry := failpoint.NewRegistry()
+			key := FailpointWrapper(config.ExecutionStoreName, "CreateWorkflowExecution").After()
+			var got failpoint.Result[any]
+			failpointtest.Inject(s.T(), registry, key).CallWith(func(_ context.Context, result failpoint.Result[any]) error {
+				got = result
+				return tc.afterErr
+			})
+			cfg := &config.FaultInjection{Targets: config.FaultInjectionTargets{
+				DataStores: map[config.DataStoreName]config.FaultInjectionDataStoreConfig{
+					config.ExecutionStoreName: {Methods: map[string]config.FaultInjectionMethodConfig{
+						"CreateWorkflowExecution": {Errors: map[string]float64{"ExecuteAndTimeout": 1}},
+					}},
+				},
+			}}
+			ctrl := gomock.NewController(s.T())
+			baseFactory := mock.NewMockDataStoreFactory(ctrl)
+			baseStore := mock.NewMockExecutionStore(ctrl)
+			baseFactory.EXPECT().NewExecutionStore().Return(baseStore, nil)
+			baseStore.EXPECT().CreateWorkflowExecution(gomock.Any(), request).Return(response, tc.storeErr)
+			store, err := NewFaultInjectionDatastoreFactory(cfg, baseFactory, registry).NewExecutionStore()
+			s.NoError(err)
+
+			resp, err := store.CreateWorkflowExecution(s.Context(), request)
+			s.Equal(failpoint.Result[any]{Request: request, Response: response, Err: tc.storeErr}, got)
+			if tc.wantErr == nil {
+				var timeoutErr *persistence.TimeoutError
+				s.ErrorAs(err, &timeoutErr)
+			} else {
+				s.ErrorIs(err, tc.wantErr)
+			}
+			s.Equal(tc.wantResp, resp)
+		})
+	}
 }

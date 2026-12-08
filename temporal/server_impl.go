@@ -20,6 +20,7 @@ import (
 	"go.temporal.io/server/common/resolver"
 	"go.temporal.io/server/common/resource"
 	"go.temporal.io/server/common/telemetry"
+	"go.temporal.io/testx/failpoint"
 	"go.uber.org/multierr"
 )
 
@@ -38,6 +39,7 @@ type (
 		metricsHandler             metrics.Handler
 		tracerProvider             trace.TracerProvider
 		serializer                 serialization.Serializer
+		failpointRegistry          *failpoint.Registry
 	}
 )
 
@@ -64,6 +66,7 @@ func NewServerFxImpl(
 	persistenceFactoryProvider persistenceClient.FactoryProviderFn,
 	metricsHandler metrics.Handler,
 	serializer serialization.Serializer,
+	failpointRegistry *failpoint.Registry,
 ) *ServerImpl {
 	s := &ServerImpl{
 		so:                         opts,
@@ -74,6 +77,7 @@ func NewServerFxImpl(
 		clusterMetadata:            clusterMetadata,
 		persistenceFactoryProvider: persistenceFactoryProvider,
 		metricsHandler:             metricsHandler,
+		failpointRegistry:          failpointRegistry,
 	}
 	for _, svcMeta := range servicesGroup.Services {
 		if svcMeta != nil {
@@ -89,7 +93,7 @@ func (s *ServerImpl) Start(ctx context.Context) error {
 	s.logger.Info("Starting server for services", tag.Value(s.so.serviceNames))
 	s.logger.Debug(s.so.config.String())
 
-	if err := initSystemNamespaces(
+	err := initSystemNamespaces(
 		ctx,
 		&s.persistenceConfig,
 		s.clusterMetadata.CurrentClusterName,
@@ -99,7 +103,9 @@ func (s *ServerImpl) Start(ctx context.Context) error {
 		s.so.customDataStoreFactory,
 		s.metricsHandler,
 		s.serializer,
-	); err != nil {
+		s.failpointRegistry,
+	)
+	if err != nil {
 		return fmt.Errorf("unable to initialize system namespace: %w", err)
 	}
 
@@ -155,6 +161,7 @@ func initSystemNamespaces(
 	customDataStoreFactory persistenceClient.AbstractDataStoreFactory,
 	metricsHandler metrics.Handler,
 	serializer serialization.Serializer,
+	failpointRegistry *failpoint.Registry,
 ) error {
 	clusterName := persistenceClient.ClusterName(currentClusterName)
 	metricsHandler = metricsHandler.WithTags(metrics.ServiceNameTag(primitives.ServerService))
@@ -167,6 +174,7 @@ func initSystemNamespaces(
 		metricsHandler,
 		telemetry.NoopTracerProvider,
 		serializer,
+		failpointRegistry,
 	)
 	factory := persistenceFactoryProvider(persistenceClient.NewFactoryParams{
 		DataStoreFactory:           dataStoreFactory,
