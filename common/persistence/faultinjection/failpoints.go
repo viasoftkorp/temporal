@@ -63,12 +63,13 @@ func failpointFaultInjector(registry *failpoint.Registry) faultInjector {
 		return nil
 	}
 	return func(ctx context.Context, target config.FaultInjectionTarget) *fault {
-		// Building the scope costs, so skip it while the registry is empty.
-		if !registry.Configured() {
-			return nil
-		}
 		wrapper, ok := failpointWrappers[target.Store][target.Method]
 		if !ok {
+			return nil
+		}
+		// Building the scope costs, so skip it while the registry is empty.
+		if !registry.Configured() {
+			registry.Reached(wrapper)
 			return nil
 		}
 		var rs persistence.RequestScope
@@ -87,6 +88,7 @@ func failpointFaultInjector(registry *failpoint.Registry) faultInjector {
 		}
 		return &fault{after: func(response any, callErr error) error {
 			if !registry.Configured() {
+				registry.ReachedKey(wrapper.After())
 				return nil
 			}
 			result := failpoint.Result[any]{Request: target.Request, Response: response, Err: callErr}
