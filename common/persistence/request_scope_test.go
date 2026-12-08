@@ -22,8 +22,8 @@ func (s *requestScopeSuite) TestRequestScope() {
 		request persistence.ScopedRequest
 		want    persistence.RequestScope
 	}{
-		{"normal request", &persistence.GetWorkflowExecutionRequest{NamespaceID: "ns"}, persistence.RequestScope{NamespaceID: "ns"}},
-		{"shard request has none", &persistence.InternalUpdateShardRequest{}, persistence.RequestScope{}},
+		{"workflow request", &persistence.GetWorkflowExecutionRequest{NamespaceID: "ns", ShardID: 7}, persistence.RequestScope{NamespaceID: "ns", ShardID: 7}},
+		{"shard request", &persistence.InternalUpdateShardRequest{ShardID: 7}, persistence.RequestScope{ShardID: 7}},
 		{"namespace-less request has none", &persistence.GetClusterMembersRequest{}, persistence.RequestScope{}},
 		{
 			"rename uses the update request's ID",
