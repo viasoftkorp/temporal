@@ -12,8 +12,6 @@ import (
 	"go.uber.org/fx"
 )
 
-var HistoryReplicationDLQWriteInterceptor = testonlyfailpoint.NewValueKey[func(*persistencespb.ReplicationTaskInfo, func() error) error]("testhooks.HistoryReplicationDLQWriteInterceptor", "Intercept a write to the history replication DLQ.")
-
 type (
 	// DLQWriter is an interface that can be implemented easily by the two different queue solutions that we have.
 	// - Queue V1 implements this interface via [persistence.ExecutionManager].

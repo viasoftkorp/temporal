@@ -25,8 +25,6 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-var HistoryReplicationTaskInterceptor = testonlyfailpoint.NewValueKey[func(*replicationspb.ReplicationTask, func() error) error]("testhooks.HistoryReplicationTaskInterceptor", "Intercept execution of a history replication task.")
-
 const (
 	ReceiverModeUnset       ReceiverMode = 0
 	ReceiverModeSingleStack ReceiverMode = 1 // default mode. It only uses High Priority Task Tracker for processing tasks.
