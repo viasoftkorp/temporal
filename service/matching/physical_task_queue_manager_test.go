@@ -34,6 +34,7 @@ import (
 	"go.temporal.io/server/common/quotas"
 	"go.temporal.io/server/common/testing/await"
 	"go.temporal.io/server/common/testing/failpointscope"
+	"go.temporal.io/server/common/testing/testhooks"
 	"go.temporal.io/server/common/testing/testlogger"
 	"go.temporal.io/server/common/testing/testvars"
 	"go.temporal.io/server/common/tqid"
@@ -41,6 +42,7 @@ import (
 	"go.temporal.io/server/service/worker/workerdeployment"
 	"go.temporal.io/testx/failpoint"
 	"go.temporal.io/testx/failpoint/failpointtest"
+	"go.temporal.io/testx/failpoint/testonlyfailpoint"
 	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -1447,10 +1449,17 @@ func setupVersionedTQManager(
 	deploymentClient := &fakeDeploymentClient{registerErr: registerErr}
 	engine := createTestMatchingEngine(logger, controller, config, nil, registry)
 	engine.workerDeploymentClient = deploymentClient
-	engine.failpointRegistry = failpoint.NewRegistry()
-	hook := failpoint.New(MatchingDeploymentRegisterErrorBackoff)
-	hook.Return(0)
-	t.Cleanup(engine.failpointRegistry.Set(hook, failpointscope.NamespaceID.Matches(ns.ID())))
+	if testonlyfailpoint.Enabled {
+		registry := failpoint.NewRegistry()
+		engine.failpointRegistry = registry
+		legacy := testhooks.NewHook(testhooks.MatchingDeploymentRegisterErrorBackoff, time.Duration(0))
+		t.Cleanup(legacy.Apply(registry, ns.ID()))
+		handle := registry.Get(MatchingDeploymentRegisterErrorBackoff, failpointscope.NamespaceID.Matches(ns.ID()))
+		require.NotNil(t, handle)
+		t.Cleanup(func() {
+			require.Positive(t, handle.TotalFires())
+		})
+	}
 
 	queueKey := DeploymentQueueKey(
 		newTestTaskQueue(defaultNamespaceId, defaultRootTqID, enumspb.TASK_QUEUE_TYPE_WORKFLOW).NormalPartition(0),

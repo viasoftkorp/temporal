@@ -2159,9 +2159,9 @@ func (d *ClientImpl) SignalVersionReactivation(
 
 func (d *ClientImpl) getSyncBatchSize() int32 {
 	syncBatchSize := int32(25)
+	// Only test builds can override the default batch size.
 	if testonlyfailpoint.Enabled {
 		if n, ok := TaskQueuesInDeploymentSyncBatchSize.Execute(context.Background(), d.failpointRegistry); ok && n > 0 {
-			// In production, the testhook would be set to 0 and never reach here!
 			syncBatchSize = int32(n)
 		}
 	}
