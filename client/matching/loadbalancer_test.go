@@ -11,8 +11,9 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/server/common/namespace"
 	"go.temporal.io/server/common/number"
-	"go.temporal.io/server/common/testing/testhooks"
+	"go.temporal.io/server/common/testing/failpointscope"
 	"go.temporal.io/server/common/tqid"
+	"go.temporal.io/testx/failpoint"
 )
 
 func TestTQLoadBalancerMapping(t *testing.T) {
@@ -515,15 +516,17 @@ func TestPickWritePartition_Forced(t *testing.T) {
 	f, err := tqid.NewTaskQueueFamily("fake-namespace-id", "fake-taskqueue")
 	require.NoError(t, err)
 	taskQueue := f.TaskQueue(enumspb.TASK_QUEUE_TYPE_ACTIVITY)
-	testHooks := testhooks.NewTestHooks()
+	failpointRegistry := failpoint.NewRegistry()
 	lb := &defaultLoadBalancer{
 		namespaceIDToName: func(namespace.ID) (namespace.Name, error) { return "fake-namespace", nil },
-		testHooks:         testHooks,
+		failpointRegistry: failpointRegistry,
 	}
 	pc := PartitionCounts{Read: 4, Write: 4}
 
 	for partitionID, expectedEstimate := range map[int]int{0: 4, 1: 0} {
-		cleanup := testhooks.Set(testHooks, testhooks.MatchingLBForceWritePartition, partitionID, namespace.ID(taskQueue.NamespaceId()))
+		hook := failpoint.New(MatchingLBForceWritePartition)
+		hook.Return(partitionID)
+		cleanup := failpointRegistry.Set(hook, failpointscope.NamespaceID.Matches(namespace.ID(taskQueue.NamespaceId())))
 		partition, estimatedTasksAllPartitions := lb.PickWritePartition(taskQueue, pc)
 		cleanup()
 

@@ -33,7 +33,7 @@ import (
 	"go.temporal.io/server/common/primitives/timestamp"
 	"go.temporal.io/server/common/quotas"
 	"go.temporal.io/server/common/testing/await"
-	"go.temporal.io/server/common/testing/testhooks"
+	"go.temporal.io/server/common/testing/failpointscope"
 	"go.temporal.io/server/common/testing/testlogger"
 	"go.temporal.io/server/common/testing/testvars"
 	"go.temporal.io/server/common/tqid"
@@ -1447,8 +1447,10 @@ func setupVersionedTQManager(
 	deploymentClient := &fakeDeploymentClient{registerErr: registerErr}
 	engine := createTestMatchingEngine(logger, controller, config, nil, registry)
 	engine.workerDeploymentClient = deploymentClient
-	engine.testHooks = testhooks.NewTestHooks()
-	testhooks.Set(engine.testHooks, testhooks.MatchingDeploymentRegisterErrorBackoff, time.Duration(0), ns.ID())
+	engine.failpointRegistry = failpoint.NewRegistry()
+	hook := failpoint.New(MatchingDeploymentRegisterErrorBackoff)
+	hook.Return(0)
+	t.Cleanup(engine.failpointRegistry.Set(hook, failpointscope.NamespaceID.Matches(ns.ID())))
 
 	queueKey := DeploymentQueueKey(
 		newTestTaskQueue(defaultNamespaceId, defaultRootTqID, enumspb.TASK_QUEUE_TYPE_WORKFLOW).NormalPartition(0),
