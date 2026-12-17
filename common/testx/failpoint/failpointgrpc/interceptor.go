@@ -16,6 +16,13 @@ var UnaryCall = failpoint.NewWrapper("grpc.unary", "a unary gRPC handler")
 // Result is the argument supplied to callbacks on the after key.
 type Result = failpoint.Result[any]
 
+// AttachRegistryUnary attaches registry to the context of each unary call. It ignores a nil registry.
+func AttachRegistryUnary(registry *failpoint.Registry) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		return handler(failpoint.WithRegistry(ctx, registry), req)
+	}
+}
+
 func UnaryServerInterceptor(
 	registry *failpoint.Registry,
 	scope func(method string, request any) failpoint.Scope,
