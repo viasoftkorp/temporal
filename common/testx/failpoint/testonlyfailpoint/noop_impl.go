@@ -52,3 +52,13 @@ func (h Hook) Apply(_ *failpoint.Registry, _ any) func() {
 	//nolint:forbidigo // Using a hook without test_dep is a test configuration error.
 	panic("testonlyfailpoint.Hook used but TestHooks are not enabled: use -tags=test_dep when running `go test`")
 }
+
+// ApplyWithMatcher requires the test_dep build tag.
+func (h Hook) ApplyWithMatcher(registry *Registry, scope any, _ Matcher) func() {
+	return h.Apply(registry, scope)
+}
+
+func newValueHook[T any, S any](_ ValueKey[T], _ T, _ func(S) Matcher) Hook {
+	//nolint:forbidigo // Using a hook without test_dep is a test configuration error.
+	panic("testonlyfailpoint.NewValueHook called but TestHooks are not enabled: use -tags=test_dep when running `go test`")
+}

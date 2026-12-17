@@ -134,7 +134,9 @@ type ValueKey[T any] struct{ coreValueKey[T] }
 // NewValueKey declares a value key in the core catalog.
 func NewValueKey[T any](name, description string, opts ...KeyOption) ValueKey[T] {
 	//nolint:failpointlint // The underlying key is declared at the caller's package level.
-	return ValueKey[T]{failpoint.NewValueKey[T](name, description, opts...)}
+	key := ValueKey[T]{failpoint.NewValueKey[T](name, description, opts...)}
+	rememberLegacyValueKey(name, key)
+	return key
 }
 
 // Execute reports the injected value, if any, when enabled.
@@ -163,6 +165,15 @@ func (k Switch) Trip(ctx context.Context, registry *Registry, scope ...ScopeValu
 	}
 	return k.coreSwitch.Trip(ctx, registry, scope...)
 }
+
+// NewValueHook binds a native value to a key for a caller that supplies the scope at runtime.
+// Pass a dimension's Matches method for scoped hooks, or GlobalMatcher for global hooks.
+func NewValueHook[T any, S any](key ValueKey[T], value T, matcher func(S) Matcher) Hook {
+	return newValueHook(key, value, matcher)
+}
+
+// GlobalMatcher lets a native value hook use the global scope in a test harness.
+func GlobalMatcher(globalScope) Matcher { return AnyScope }
 
 type coreWrapper = failpoint.Wrapper
 

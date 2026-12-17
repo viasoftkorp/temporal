@@ -320,10 +320,34 @@ require.NoError(t, gate.WaitBlocked(testcontext.For(t)))
 updateShard.Disable()
 ```
 
-### testhooks package
+### Test-only failpoint hooks
 
-The `testhooks` package injects test-specific behavior into production code paths that are otherwise
-difficult to test. This is a **last resort** - prefer mocking and dependency injection when possible.
+Use `go.temporal.io/testx/failpoint/testonlyfailpoint` to inject test-specific behavior into code paths
+that are otherwise difficult to test. Use hooks as a **last resort** when mocking and dependency
+injection are impractical.
+
+Declare a guarded `testonlyfailpoint.ValueKey[T]` as a package-level variable next to its
+execution site. Call `key.Execute(ctx, registry, scope...)` inside a `testonlyfailpoint.Enabled`
+guard so that preparing the scope and invoking the callback compile out of production builds.
+A nil registry has no registrations.
+
+Use `failpoint.New(key)` and `Return(value)` to configure the handle. Register it with
+`registry.Set(handle, matcher)` and pass the returned cleanup function to `t.Cleanup`.
+For functional tests, `env.InjectHook` accepts hooks scoped to the test's namespace ID and global
+hooks. Global hooks use `testonlyfailpoint.GlobalMatcher` and require a dedicated cluster, with an
+exception for suite-scoped legacy clusters. Use the same scope dimension when registering and
+executing, such as `failpointscope.NamespaceID` for namespace IDs.
+
+Use `TestCluster.InjectHook` for an explicit namespace name.
+
+```go
+hook := testonlyfailpoint.NewValueHook(key, value, failpointscope.NamespaceName.Matches[namespace.Name])
+cluster.InjectHook(t, hook, name)
+```
+
+During the migration, existing legacy keys, `testhooks.NewHook`, and native value hooks can
+all be used with the test harness. The compatibility bindings for legacy keys use native
+value keys with matching names under the `testhooks.` prefix.
 
 **Example:**
 
@@ -332,7 +356,7 @@ another request could create the same workflow first. The `UpdateWithStartInBetw
 hook lets tests inject a callback at this exact point, making it possible to reliably test
 conflict handling.
 
-_NOTE: Tests using testhooks must be run with `-tags=test_dep`._
+Run tests that use these hooks with `-tags=test_dep`.
 
 ### softassert package
 
