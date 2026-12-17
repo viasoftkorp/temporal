@@ -2,6 +2,7 @@ package grpcfaults_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"go.temporal.io/server/common/rpc/grpcfaults"
 	"go.temporal.io/server/common/testing/failpointscope"
 	"go.temporal.io/testx/failpoint"
+	failpointservicev1 "go.temporal.io/testx/failpoint/failpointservice/v1"
 	"go.temporal.io/testx/parallelsuite"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -29,6 +31,27 @@ type interceptorSuite struct {
 
 func TestInterceptorSuite(t *testing.T) {
 	parallelsuite.Run(t, &interceptorSuite{})
+}
+
+func (s *interceptorSuite) TestControlServiceBypassesUnaryFaults() {
+	registry := failpoint.NewRegistry()
+	injectedErr := errors.New("injected unary fault")
+	for _, key := range []failpoint.FaultKey{grpcfaults.UnaryCall.Before(), grpcfaults.UnaryCall.After()} {
+		fp := failpoint.New(key)
+		fp.Return(injectedErr)
+		registry.Set(fp, failpoint.AnyScope)
+	}
+
+	ctx := s.Context()
+	intercept := grpcfaults.UnaryServerInterceptor(registry, nil)
+	info := &grpc.UnaryServerInfo{FullMethod: failpointservicev1.FailpointService_DisableAllFailpoints_FullMethodName}
+	resp, err := intercept(ctx, &failpointservicev1.DisableAllFailpointsRequest{}, info,
+		func(handlerCtx context.Context, _ any) (any, error) {
+			s.Same(ctx, handlerCtx)
+			return "response", nil
+		})
+	s.NoError(err)
+	s.Equal("response", resp)
 }
 
 func (s *interceptorSuite) TestHandlerScope() {
