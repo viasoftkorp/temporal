@@ -12,6 +12,8 @@ import (
 	"go.temporal.io/server/common/namespace"
 	"go.temporal.io/server/common/testing/testhooks"
 	historytasks "go.temporal.io/server/service/history/tasks"
+	"go.temporal.io/testx/failpoint"
+	testonlyfailpoint "go.temporal.io/testx/failpoint/testonlyfailpoint"
 )
 
 type workflowStateReplicatorPassiveReplicationTestHook struct{}
@@ -34,9 +36,10 @@ func (workflowStateReplicatorPassiveReplicationTestHook) ShouldExecuteTaskAsPass
 
 func (s *workflowReplicatorSuite) Test_GetWorkflowContext_PassiveReplicationHookRecordsMetric() {
 	namespaceID := namespace.ID("namespace-id")
-	testHooks := s.workflowStateReplicator.testHooks
-	s.T().Cleanup(testhooks.Set[testhooks.HistoryPassiveReplicationTestHook](
-		testHooks,
+	failpointRegistry := failpoint.NewRegistry()
+	s.workflowStateReplicator.failpointRegistry = failpointRegistry
+	s.T().Cleanup(testonlyfailpoint.Set[testhooks.HistoryPassiveReplicationTestHook](
+		failpointRegistry,
 		testhooks.HistoryPassiveReplicationTest,
 		workflowStateReplicatorPassiveReplicationTestHook{},
 		namespaceID,
