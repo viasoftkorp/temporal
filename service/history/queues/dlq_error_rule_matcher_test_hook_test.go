@@ -10,11 +10,10 @@ import (
 	"go.temporal.io/server/common/dynamicconfig"
 	"go.temporal.io/server/common/log"
 	"go.temporal.io/server/common/testing/await"
-	"go.temporal.io/server/common/testing/testhooks"
 	"go.temporal.io/testx/failpoint"
 )
 
-func TestDLQErrorRuleMatcherLegacyPublicationHook(t *testing.T) {
+func TestDLQErrorRuleMatcherPublicationHook(t *testing.T) {
 	t.Parallel()
 	logger := log.NewNoopLogger()
 	client := dynamicconfig.NewMemoryClient()
@@ -31,19 +30,16 @@ func TestDLQErrorRuleMatcherLegacyPublicationHook(t *testing.T) {
 	newError := errors.New("unavailable")
 	published := make(chan bool, 1)
 	failpointRegistry := failpoint.NewRegistry()
-	t.Cleanup(testhooks.Set(
-		testhooks.NewTestHooksOn(failpointRegistry),
-		testhooks.HistoryDLQErrorRulesPublished,
-		func() {
-			_, oldMatches := matcher.findMatch(executable, oldError)
-			_, newMatches := matcher.findMatch(executable, newError)
-			select {
-			case published <- newMatches && !oldMatches:
-			default:
-			}
-		},
-		testhooks.GlobalScope,
-	))
+	hook := failpoint.New(HistoryDLQErrorRulesPublished)
+	hook.Return(func() {
+		_, oldMatches := matcher.findMatch(executable, oldError)
+		_, newMatches := matcher.findMatch(executable, newError)
+		select {
+		case published <- newMatches && !oldMatches:
+		default:
+		}
+	})
+	t.Cleanup(failpointRegistry.Set(hook, failpoint.AnyScope))
 	t.Cleanup(matcher.Subscribe(collection, logger, failpointRegistry))
 	_, matched := matcher.findMatch(executable, oldError)
 	require.True(t, matched)

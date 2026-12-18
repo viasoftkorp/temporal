@@ -44,12 +44,13 @@ import (
 	"go.temporal.io/server/common/quotas"
 	serviceerrors "go.temporal.io/server/common/serviceerror"
 	"go.temporal.io/server/common/softassert"
-	"go.temporal.io/server/common/testing/testhooks"
+	"go.temporal.io/server/common/testing/failpointscope"
 	"go.temporal.io/server/common/wideevents"
 	"go.temporal.io/server/service/history/consts"
 	"go.temporal.io/server/service/history/events"
 	"go.temporal.io/server/service/history/historybuilder"
 	historyi "go.temporal.io/server/service/history/interfaces"
+	"go.temporal.io/server/service/history/queues"
 	"go.temporal.io/server/service/history/workflow"
 	wcache "go.temporal.io/server/service/history/workflow/cache"
 	"go.temporal.io/testx/failpoint"
@@ -257,10 +258,10 @@ func (r *WorkflowStateReplicatorImpl) getWorkflowContext(
 	archetypeID chasm.ArchetypeID,
 ) (historyi.WorkflowContext, historyi.ReleaseWorkflowContextFunc, error) {
 	if testonlyfailpoint.Enabled {
-		hook, ok := testonlyfailpoint.Get(
+		hook, ok := queues.HistoryPassiveReplicationTest.Execute(
+			ctx,
 			r.failpointRegistry,
-			testhooks.HistoryPassiveReplicationTest,
-			namespaceID,
+			failpointscope.NamespaceID.Is(namespaceID),
 		)
 		if ok && hook.UseTransientWorkflowContextForReplication(ctx) {
 			metrics.HistoryPassiveReplicationTestHookCounter.With(r.shardContext.GetMetricsHandler()).Record(

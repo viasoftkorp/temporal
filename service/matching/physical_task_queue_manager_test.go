@@ -34,7 +34,6 @@ import (
 	"go.temporal.io/server/common/quotas"
 	"go.temporal.io/server/common/testing/await"
 	"go.temporal.io/server/common/testing/failpointscope"
-	"go.temporal.io/server/common/testing/testhooks"
 	"go.temporal.io/server/common/testing/testlogger"
 	"go.temporal.io/server/common/testing/testvars"
 	"go.temporal.io/server/common/tqid"
@@ -1452,10 +1451,9 @@ func setupVersionedTQManager(
 	if testonlyfailpoint.Enabled {
 		registry := failpoint.NewRegistry()
 		engine.failpointRegistry = registry
-		legacy := testhooks.NewHook(testhooks.MatchingDeploymentRegisterErrorBackoff, time.Duration(0))
-		t.Cleanup(legacy.Apply(registry, ns.ID()))
-		handle := registry.Get(MatchingDeploymentRegisterErrorBackoff, failpointscope.NamespaceID.Matches(ns.ID()))
-		require.NotNil(t, handle)
+		handle := failpoint.New(MatchingDeploymentRegisterErrorBackoff)
+		handle.Return(0)
+		t.Cleanup(registry.Set(handle, failpointscope.NamespaceID.Matches(ns.ID())))
 		t.Cleanup(func() {
 			require.Positive(t, handle.TotalFires())
 		})

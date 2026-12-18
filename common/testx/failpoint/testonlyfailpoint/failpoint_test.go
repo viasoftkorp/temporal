@@ -134,6 +134,25 @@ func TestGuardedFailpointsFromCtx(t *testing.T) { //nolint:parallelsuitelint // 
 	require.True(t, switchKey.Trip(ctx, testonlyfailpoint.FromCtx))
 }
 
+func TestValueHookUsesTypedScopeAndCleansUp(t *testing.T) { //nolint:parallelsuitelint // Matches the neighboring hook tests.
+	t.Parallel()
+	registry := testonlyfailpoint.NewRegistry()
+	type tenantID string
+	scope := tenantID("selected")
+	hook := testonlyfailpoint.NewValueHook(valueKey, 42, tenant.Matches[tenantID])
+	require.Equal(t, tenantID(""), hook.ScopeOf())
+	require.Panics(t, func() { hook.Apply(registry, string(scope)) })
+	remove := hook.Apply(registry, scope)
+	t.Cleanup(remove)
+
+	value, found := valueKey.Execute(t.Context(), registry, tenant.Is(scope))
+	require.True(t, found)
+	require.Equal(t, 42, value)
+	remove()
+	_, found = valueKey.Execute(t.Context(), registry, tenant.Is(scope))
+	require.False(t, found)
+}
+
 func TestGuardedWrappersEnabled(t *testing.T) { //nolint:parallelsuitelint // Matches the neighboring hook tests.
 	t.Parallel()
 

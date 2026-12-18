@@ -120,6 +120,13 @@ func TestGuardedFailpointsDisabled(t *testing.T) { //nolint:parallelsuitelint //
 	})
 }
 
+func TestValueHookRequiresTestDep(t *testing.T) { //nolint:parallelsuitelint // Matches the neighboring hook tests.
+	t.Parallel()
+	require.Panics(t, func() {
+		testonlyfailpoint.NewValueHook(valueKey, 42, testonlyfailpoint.GlobalMatcher)
+	})
+}
+
 func TestGuardedWrappersDisabled(t *testing.T) { //nolint:parallelsuitelint // Matches the neighboring hook tests.
 	t.Parallel()
 
