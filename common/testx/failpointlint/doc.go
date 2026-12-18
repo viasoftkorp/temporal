@@ -28,15 +28,17 @@
 //
 // The analyzer checks the arguments of Get and Call of testonlyfailpoint and of the server's
 // testhooks package that forwards to it. It also checks the receivers and arguments of the
-// guarded execution methods on testonlyfailpoint keys. Without the test_dep build tag the
-// compiler removes these calls, but evaluating a receiver or argument could still do work.
+// guarded execution methods on testonlyfailpoint keys and wrappers. Without test_dep, Wrap and
+// Do run the business callback and the compiler removes the other checked calls. Evaluating a
+// receiver or argument can still do work.
 // Plain expressions include constants, variables, fields, conversions, and Dimension.Is calls
-// with a plain receiver and value. Use `if testonlyfailpoint.Enabled { ... }` or
-// `testonlyfailpoint.Enabled && ...` to guard work needed by the call.
+// with a plain receiver and value. Wrap and Do also accept function literals. Use
+// `if testonlyfailpoint.Enabled { ... }` or `testonlyfailpoint.Enabled && ...` to guard work needed by the call.
+// For Wrap and Do, guard fault setup with Enabled and keep the callback running in both builds.
 //
 // Calls to failpoint.NewSwitch and failpoint.NewFaultKey must be part of a package-level var
 // initializer and outside any function literal. The same applies to testonlyfailpoint.NewSwitch,
-// testonlyfailpoint.NewFaultKey, testonlyfailpoint.NewValueKey, the core wrapper constructors,
+// testonlyfailpoint.NewFaultKey, testonlyfailpoint.NewValueKey, the wrapper constructors,
 // and DeclareError in both packages. This registers each declaration once during package
 // initialization, so it is available when rules are configured. The declaration check includes
 // _test.go files and exempts the failpoint package and its own tests. Silence a declaration with

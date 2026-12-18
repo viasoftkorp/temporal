@@ -10,12 +10,11 @@ import (
 
 // keyDeclarations are the constructors that both packages have: each declares a key or an error in the catalog of
 // the process, which panics on a second declaration.
-var keyDeclarations = []string{"NewSwitch", "NewFaultKey", "NewValueKey", "DeclareError"}
+var keyDeclarations = []string{"NewSwitch", "NewFaultKey", "NewValueKey", "NewWrapper", "NewWrapper2", "DeclareError"}
 
-// declarationFuncs are the declaring functions by package. The failpoint package also declares whole-call wrappers,
-// which the facade does not offer.
+// declarationFuncs are the declaring functions by package.
 var declarationFuncs = map[string]map[string]bool{
-	failpointPath:         declarations(append(slices.Clone(keyDeclarations), "NewWrapper", "NewWrapper2")...),
+	failpointPath:         declarations(keyDeclarations...),
 	testOnlyFailpointPath: declarations(keyDeclarations...),
 }
 

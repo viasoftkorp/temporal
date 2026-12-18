@@ -21,10 +21,12 @@ var testOnlyMethods = map[string]bool{
 	"Fail": true, "FailWith": true,
 	"Execute": true, "ExecuteWith": true,
 	"Trip": true,
+	"Wrap": true, "Do": true,
 }
 
 // checkTestOnlyArgs reports a receiver or argument of a test-only failpoint call that does work.
-// Without test_dep the call is empty and the compiler removes it along with plain expressions.
+// Without test_dep, Wrap and Do run the business callback. The compiler removes other checked
+// calls along with plain expressions.
 // An Enabled guard also prevents evaluation of the receiver and arguments.
 func (c *checker) checkTestOnlyArgs(call *ast.CallExpr) {
 	fn := c.calledFunc(call)
@@ -38,16 +40,23 @@ func (c *checker) checkTestOnlyArgs(call *ast.CallExpr) {
 	if !checked || c.inEnabledGuard() {
 		return
 	}
+	wrapsCall := lazyMethods[fn.Name()]
+	guardTarget := "the call"
+	if wrapsCall {
+		guardTarget = "fault setup"
+	}
 	if sel, ok := callTarget(call.Fun).(*ast.SelectorExpr); ok {
 		if selection := c.pass.TypesInfo.Selections[sel]; selection != nil && selection.Kind() == types.MethodVal && !c.plain(sel.X) {
-			c.pass.ReportRangef(sel.X, "receiver of %s runs even when test hooks are off. Guard the call with Enabled", fn.Name())
+			c.pass.ReportRangef(sel.X, "receiver of %s runs even when test hooks are off. Guard %s with Enabled", fn.Name(), guardTarget)
 		}
 	}
 	for _, arg := range call.Args {
-		if !c.plain(arg) {
-			c.pass.ReportRangef(arg, "argument of %s runs even when test hooks are off. "+
-				"Use a plain expression or guard the call with Enabled", fn.Name())
+		_, literal := ast.Unparen(arg).(*ast.FuncLit)
+		if c.plain(arg) || literal && wrapsCall {
+			continue
 		}
+		c.pass.ReportRangef(arg, "argument of %s runs even when test hooks are off. "+
+			"Use a plain expression or guard %s with Enabled", fn.Name(), guardTarget)
 	}
 }
 

@@ -26,6 +26,8 @@ var (
 	packageTestValue  = hooks.NewValueKey[int]("a.testValue", "package-level value")
 	packageTestSwitch = hooks.NewSwitch("a.testSwitch", "package-level switch")
 	packageTestError  = hooks.DeclareError("a.TestErr", nil)
+	packageTestWrap   = hooks.NewWrapper("a.testWrap", "a call")
+	packageTestWrap2  = hooks.NewWrapper2("a.testWrap2", "a call", func(int) []hooks.ScopeValue { return nil }, func(string) []hooks.ScopeValue { return nil })
 )
 
 func keepSwitch(key fp.Switch) fp.Switch { return key }
@@ -58,10 +60,12 @@ func localError() {
 }
 
 func localTestKeys() {
-	_ = hooks.NewFaultKey("a.localTestFault", "local fault")      // want `declare failpoint keys at package level`
-	_ = hooks.NewValueKey[int]("a.localTestValue", "local value") // want `declare failpoint keys at package level`
-	_ = hooks.NewSwitch("a.localTestSwitch", "local switch")      // want `declare failpoint keys at package level`
-	_ = hooks.DeclareError("a.LocalTestErr", nil)                 // want `declare failpoint keys at package level`
+	_ = hooks.NewFaultKey("a.localTestFault", "local fault")                   // want `declare failpoint keys at package level`
+	_ = hooks.NewValueKey[int]("a.localTestValue", "local value")              // want `declare failpoint keys at package level`
+	_ = hooks.NewSwitch("a.localTestSwitch", "local switch")                   // want `declare failpoint keys at package level`
+	_ = hooks.DeclareError("a.LocalTestErr", nil)                              // want `declare failpoint keys at package level`
+	_ = hooks.NewWrapper("a.localTestWrap", "a call")                          // want `declare failpoint keys at package level`
+	_ = hooks.NewWrapper2[int, string]("a.localTestWrap2", "a call", nil, nil) // want `declare failpoint keys at package level`
 }
 
 func localVar() {

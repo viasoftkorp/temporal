@@ -19,6 +19,12 @@ var (
 	valueKey  = testonlyfailpoint.NewValueKey[int]("testonly.value", "Inject a test value.")
 	switchKey = testonlyfailpoint.NewSwitch("testonly.switch", "Enable a test branch.")
 	tenant    = testonlyfailpoint.NewDimension("tenant")
+	wrapper   = testonlyfailpoint.NewWrapper("testonly.wrapper", "the test call", testonlyfailpoint.ExactOnly)
+	wrapper2  = testonlyfailpoint.NewWrapper2("testonly.wrapper2", "the typed test call",
+		func(first string) []testonlyfailpoint.ScopeValue {
+			return []testonlyfailpoint.ScopeValue{tenant.Is(first)}
+		},
+		func(int) []testonlyfailpoint.ScopeValue { return nil })
 )
 
 func TestGuardedFaultKey(t *testing.T) { //nolint:parallelsuitelint // Matches the neighboring hook tests.
@@ -126,4 +132,79 @@ func TestGuardedFailpointsFromCtx(t *testing.T) { //nolint:parallelsuitelint // 
 	require.Equal(t, 42, got)
 	require.True(t, injected)
 	require.True(t, switchKey.Trip(ctx, testonlyfailpoint.FromCtx))
+}
+
+func TestGuardedWrappersEnabled(t *testing.T) { //nolint:parallelsuitelint // Matches the neighboring hook tests.
+	t.Parallel()
+
+	t.Run("Wrapper", func(t *testing.T) {
+		t.Parallel()
+		ctx, registry := t.Context(), testonlyfailpoint.NewRegistry()
+		before, after := wrapper.Before(), wrapper.After()
+		for _, key := range []testonlyfailpoint.FaultKey{before, after} {
+			info, found := testonlyfailpoint.LookupKey(key.Name())
+			require.True(t, found)
+			require.Equal(t, testonlyfailpoint.KeyClassExactOnly, info.Class)
+		}
+		beforeFP, afterFP := testonlyfailpoint.New(before), testonlyfailpoint.New(after)
+		t.Cleanup(registry.Set(beforeFP, testonlyfailpoint.AnyScope))
+		t.Cleanup(registry.Set(afterFP, testonlyfailpoint.AnyScope))
+		fault := errors.New("injected fault")
+		beforeFP.Return(fault, testonlyfailpoint.Once)
+		value, err := wrapper.Wrap(ctx, registry, "request", func() (int, error) {
+			t.Fatal("Wrap ran the call after a before fault")
+			return 7, nil
+		})
+		require.Equal(t, [2]any{0, fault}, [2]any{value, err})
+		require.Zero(t, afterFP.TotalFires())
+
+		afterFP.CallWith(func(_ context.Context, result testonlyfailpoint.Result[struct{}]) error {
+			require.Equal(t, testonlyfailpoint.Result[struct{}]{Request: "request"}, result)
+			return fault
+		})
+		calls := 0
+		require.ErrorIs(t, wrapper.Do(ctx, registry, "request", func() error {
+			calls++
+			return nil
+		}), fault)
+		require.Equal(t, 1, calls)
+		afterFP.Return(fault)
+		err, injected := after.Execute(ctx, registry)
+		require.Equal(t, [2]any{fault, true}, [2]any{err, injected})
+	})
+
+	t.Run("Wrapper2", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		registry := testonlyfailpoint.NewRegistry()
+		beforeFP, afterFP := testonlyfailpoint.New(wrapper2.Before()), testonlyfailpoint.New(wrapper2.After())
+		t.Cleanup(registry.Set(beforeFP, tenant.Matches("selected")))
+		t.Cleanup(registry.Set(afterFP, tenant.Matches("selected")))
+		fault := errors.New("injected fault")
+		beforeFP.Return(fault, testonlyfailpoint.Once)
+		require.ErrorIs(t, wrapper2.Do(ctx, registry, "selected", 2, func() error {
+			t.Fatal("Do ran the call after a before fault")
+			return nil
+		}), fault)
+		require.Zero(t, afterFP.TotalFires())
+
+		callErr := errors.New("call error")
+		afterFP.CallWith(func(_ context.Context, result testonlyfailpoint.Result[int]) error {
+			require.Equal(t, testonlyfailpoint.Result[int]{
+				Request: testonlyfailpoint.Args2[string, int]{First: "selected", Second: 2}, Response: 7, Err: callErr,
+			}, result)
+			return fault
+		})
+		calls := 0
+		call := func() (int, error) {
+			calls++
+			return 7, callErr
+		}
+		value, err := wrapper2.Wrap(ctx, registry, "selected", 2, call)
+		require.Equal(t, [2]any{0, fault}, [2]any{value, err})
+		require.Equal(t, 1, calls)
+		value, err = wrapper2.Wrap(ctx, registry, "other", 2, call)
+		require.Equal(t, [2]any{7, callErr}, [2]any{value, err})
+		require.Equal(t, 2, calls)
+	})
 }

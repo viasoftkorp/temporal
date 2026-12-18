@@ -21,11 +21,6 @@ type (
 	Scope             = failpoint.Scope
 	Matcher           = failpoint.Matcher
 	KeyOption         = failpoint.KeyOption
-	Action            = failpoint.Action
-	Event             = failpoint.Event
-	Decision          = failpoint.Decision
-	Fire              = failpoint.Fire
-	Activation        = failpoint.Activation
 	KeyClass          = failpoint.KeyClass
 	KeyKind           = failpoint.KeyKind
 	KeyInfo           = failpoint.KeyInfo
@@ -33,28 +28,10 @@ type (
 	RegistrationState = failpoint.RegistrationState
 	Args2[A, B any]   = failpoint.Args2[A, B]
 	Result[T any]     = failpoint.Result[T]
-	KeyPattern        = failpoint.KeyPattern
-	Rule              = failpoint.Rule
-	RuleSet           = failpoint.RuleSet
-	Fault             = failpoint.Fault
-	Delay             = failpoint.Delay
-	RuleSpec          = failpoint.RuleSpec
-	RuleSetSpec       = failpoint.RuleSetSpec
-	FaultSpec         = failpoint.FaultSpec
-	DelaySpec         = failpoint.DelaySpec
-	ErrorNames        = failpoint.ErrorNames
-	RuleSetApplier    = failpoint.RuleSetApplier
-	ApplyResult       = failpoint.ApplyResult
 )
 
 const (
 	Once              = failpoint.Once
-	ActionNone        = failpoint.ActionNone
-	ActionReturn      = failpoint.ActionReturn
-	ActionCall        = failpoint.ActionCall
-	ActionBlock       = failpoint.ActionBlock
-	ActionPause       = failpoint.ActionPause
-	ActionPanic       = failpoint.ActionPanic
 	KeyClassWildcard  = failpoint.KeyClassWildcard
 	KeyClassExactOnly = failpoint.KeyClassExactOnly
 	KeyKindSwitch     = failpoint.KeyKindSwitch
@@ -62,24 +39,20 @@ const (
 )
 
 var (
-	NewRegistry       = failpoint.NewRegistry
-	FromCtx           = failpoint.FromCtx
-	Registries        = failpoint.Registries
-	Times             = failpoint.Times
-	OnLastFire        = failpoint.OnLastFire
-	ErrNotBlocked     = failpoint.ErrNotBlocked
-	NewDimension      = failpoint.NewDimension
-	AnyScope          = failpoint.AnyScope
-	WithScope         = failpoint.WithScope
-	ScopeFrom         = failpoint.ScopeFrom
-	MatchScope        = failpoint.MatchScope
-	ExactOnly         = failpoint.ExactOnly
-	Keys              = failpoint.Keys
-	LookupKey         = failpoint.LookupKey
-	DecodeRules       = failpoint.DecodeRules
-	ErrorName         = failpoint.ErrorName
-	ResolveError      = failpoint.ResolveError
-	NewRuleSetApplier = failpoint.NewRuleSetApplier
+	NewRegistry   = failpoint.NewRegistry
+	FromCtx       = failpoint.FromCtx
+	Registries    = failpoint.Registries
+	Times         = failpoint.Times
+	OnLastFire    = failpoint.OnLastFire
+	ErrNotBlocked = failpoint.ErrNotBlocked
+	NewDimension  = failpoint.NewDimension
+	AnyScope      = failpoint.AnyScope
+	WithScope     = failpoint.WithScope
+	ScopeFrom     = failpoint.ScopeFrom
+	MatchScope    = failpoint.MatchScope
+	ExactOnly     = failpoint.ExactOnly
+	Keys          = failpoint.Keys
+	LookupKey     = failpoint.LookupKey
 )
 
 // WithRegistry appends a registry to the context when enabled. A nil registry is ignored.
@@ -189,4 +162,74 @@ func (k Switch) Trip(ctx context.Context, registry *Registry, scope ...ScopeValu
 		return false
 	}
 	return k.coreSwitch.Trip(ctx, registry, scope...)
+}
+
+type coreWrapper = failpoint.Wrapper
+
+// Wrapper is a [failpoint.Wrapper] whose fault injection requires test_dep.
+type Wrapper struct{ coreWrapper }
+
+// NewWrapper declares the before and after fault keys of a call in the core catalog.
+func NewWrapper(name, call string, opts ...KeyOption) Wrapper {
+	//nolint:failpointlint // The underlying keys are declared at the caller's package level.
+	return Wrapper{failpoint.NewWrapper(name, call, opts...)}
+}
+
+// Before returns the guarded fault key for the start of the call.
+func (k Wrapper) Before() FaultKey {
+	return FaultKey{k.coreWrapper.Before()}
+}
+
+// After returns the guarded fault key for the end of the call.
+func (k Wrapper) After() FaultKey {
+	return FaultKey{k.coreWrapper.After()}
+}
+
+// Wrap runs the call with before and after fault injection when enabled.
+// Without test_dep, it runs the call directly.
+func (k Wrapper) Wrap[T any](ctx context.Context, registry *Registry, request any, call func() (T, error), scope ...ScopeValue) (T, error) {
+	if !Enabled {
+		return call()
+	}
+	return k.coreWrapper.Wrap(ctx, registry, request, call, scope...)
+}
+
+// Do is Wrap for a call that returns only an error.
+func (k Wrapper) Do(ctx context.Context, registry *Registry, request any, call func() error, scope ...ScopeValue) error {
+	if !Enabled {
+		return call()
+	}
+	return k.coreWrapper.Do(ctx, registry, request, call, scope...)
+}
+
+// Wrapper2 is a [failpoint.Wrapper2] whose fault injection and scope functions require test_dep.
+type Wrapper2[A, B any] struct {
+	Wrapper
+	core failpoint.Wrapper2[A, B]
+}
+
+// NewWrapper2 declares the keys of a call and takes scope functions for its two arguments.
+func NewWrapper2[A, B any](name, call string, scopeA func(A) []ScopeValue, scopeB func(B) []ScopeValue, opts ...KeyOption) Wrapper2[A, B] {
+	//nolint:failpointlint // The underlying keys are declared at the caller's package level.
+	core := failpoint.NewWrapper2(name, call, scopeA, scopeB, opts...)
+	return Wrapper2[A, B]{Wrapper: Wrapper{core.Wrapper}, core: core}
+}
+
+// Wrap runs the call with fault injection scoped to its arguments when enabled.
+// Without test_dep, it runs the call directly.
+func (k Wrapper2[A, B]) Wrap[T any](ctx context.Context, registry *Registry, first A, second B, call func() (T, error)) (T, error) {
+	if !Enabled {
+		return call()
+	}
+	k.core.Wrapper = k.coreWrapper
+	return k.core.Wrap(ctx, registry, first, second, call)
+}
+
+// Do is Wrap for a call that returns only an error.
+func (k Wrapper2[A, B]) Do(ctx context.Context, registry *Registry, first A, second B, call func() error) error {
+	if !Enabled {
+		return call()
+	}
+	k.core.Wrapper = k.coreWrapper
+	return k.core.Do(ctx, registry, first, second, call)
 }

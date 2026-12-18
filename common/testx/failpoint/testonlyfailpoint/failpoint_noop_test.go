@@ -16,6 +16,10 @@ var (
 	faultKey  = testonlyfailpoint.NewFaultKey("testonly.fault", "Inject a test error.", testonlyfailpoint.ExactOnly)
 	valueKey  = testonlyfailpoint.NewValueKey[int]("testonly.value", "Inject a test value.")
 	switchKey = testonlyfailpoint.NewSwitch("testonly.switch", "Enable a test branch.")
+	wrapper   = testonlyfailpoint.NewWrapper("testonly.wrapper", "the test call", testonlyfailpoint.ExactOnly)
+	wrapper2  = testonlyfailpoint.NewWrapper2("testonly.wrapper2", "the typed test call",
+		func(string) []testonlyfailpoint.ScopeValue { panic("scope ran with test hooks off") },
+		func(int) []testonlyfailpoint.ScopeValue { panic("scope ran with test hooks off") })
 )
 
 // configured is a registry with a configured fault, value and switch, which a build without test_dep must ignore.
@@ -114,4 +118,68 @@ func TestGuardedFailpointsDisabled(t *testing.T) { //nolint:parallelsuitelint //
 		require.Same(t, ctx, guarded)
 		require.Empty(t, testonlyfailpoint.Registries(guarded))
 	})
+}
+
+func TestGuardedWrappersDisabled(t *testing.T) { //nolint:parallelsuitelint // Matches the neighboring hook tests.
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		key  testonlyfailpoint.Wrapper
+		wrap func(context.Context, *testonlyfailpoint.Registry, func() (int, error)) (int, error)
+		do   func(context.Context, *testonlyfailpoint.Registry, func() error) error
+	}{
+		{
+			name: "Wrapper", key: wrapper,
+			wrap: func(ctx context.Context, r *testonlyfailpoint.Registry, call func() (int, error)) (int, error) {
+				return wrapper.Wrap(ctx, r, "request", call)
+			},
+			do: func(ctx context.Context, r *testonlyfailpoint.Registry, call func() error) error {
+				return wrapper.Do(ctx, r, "request", call)
+			},
+		},
+		{
+			name: "Wrapper2", key: wrapper2.Wrapper,
+			wrap: func(ctx context.Context, r *testonlyfailpoint.Registry, call func() (int, error)) (int, error) {
+				return wrapper2.Wrap(ctx, r, "first", 2, call)
+			},
+			do: func(ctx context.Context, r *testonlyfailpoint.Registry, call func() error) error {
+				return wrapper2.Do(ctx, r, "first", 2, call)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, registry := t.Context(), testonlyfailpoint.NewRegistry()
+			for _, key := range []testonlyfailpoint.FaultKey{tc.key.Before(), tc.key.After()} {
+				fp := testonlyfailpoint.New(key)
+				fp.Call(func(context.Context) error {
+					t.Fatal("fault callback ran with test hooks off")
+					return nil
+				})
+				t.Cleanup(registry.Set(fp, testonlyfailpoint.AnyScope))
+				err, injected := key.Execute(ctx, registry)
+				require.NoError(t, err)
+				require.False(t, injected)
+				t.Cleanup(func() { require.Zero(t, fp.TotalFires()) })
+			}
+
+			callErr := errors.New("call error")
+			wrapCalls := 0
+			value, err := tc.wrap(ctx, registry, func() (int, error) {
+				wrapCalls++
+				return 7, callErr
+			})
+			require.Equal(t, 1, wrapCalls)
+			require.Equal(t, [2]any{7, callErr}, [2]any{value, err})
+
+			doCalls := 0
+			err = tc.do(ctx, registry, func() error {
+				doCalls++
+				return callErr
+			})
+			require.Equal(t, 1, doCalls)
+			require.ErrorIs(t, err, callErr)
+		})
+	}
 }

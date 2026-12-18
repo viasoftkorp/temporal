@@ -32,8 +32,8 @@ func (c *checker) report(call *ast.CallExpr, reg ast.Expr) {
 	c.pass.Report(analysis.Diagnostic{Pos: pos, End: call.End(), Message: msg})
 }
 
-// registryArg returns the registry argument of a checked failpoint method, matched by the
-// *failpoint.Registry parameter so key type names do not matter.
+// registryArg returns the registry argument of a checked core failpoint method, matched by the
+// *failpoint.Registry parameter so key type names do not matter. The facade uses the Enabled guard.
 func (c *checker) registryArg(call *ast.CallExpr) ast.Expr {
 	sel, ok := callTarget(call.Fun).(*ast.SelectorExpr)
 	if !ok {
@@ -78,7 +78,7 @@ func isRegistryPointer(t types.Type) bool {
 	if !ok {
 		return false
 	}
-	named, ok := ptr.Elem().(*types.Named)
+	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
 	return ok && named.Obj().Name() == "Registry" && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == failpointPath
 }
 

@@ -18,6 +18,7 @@ func Call[S any](*Registry, Key[func(), S], S) {}
 type Registry = failpoint.Registry
 type Dimension = failpoint.Dimension
 type ScopeValue = failpoint.ScopeValue
+type KeyOption interface{}
 
 var (
 	FromCtx      = &Registry{}
@@ -52,5 +53,33 @@ type Switch struct{}
 func NewSwitch(string, string) Switch { return Switch{} }
 
 func (Switch) Trip(context.Context, *Registry, ...ScopeValue) bool { return false }
+
+type Wrapper struct{}
+
+func NewWrapper(string, string, ...KeyOption) Wrapper { return Wrapper{} }
+
+func (Wrapper) Before() FaultKey { return FaultKey{} }
+
+func (Wrapper) Wrap[T any](_ context.Context, _ *Registry, _ any, call func() (T, error), _ ...ScopeValue) (T, error) {
+	return call()
+}
+
+func (Wrapper) Do(_ context.Context, _ *Registry, _ any, call func() error, _ ...ScopeValue) error {
+	return call()
+}
+
+type Wrapper2[A, B any] struct{ Wrapper }
+
+func NewWrapper2[A, B any](string, string, func(A) []ScopeValue, func(B) []ScopeValue, ...KeyOption) Wrapper2[A, B] {
+	return Wrapper2[A, B]{}
+}
+
+func (Wrapper2[A, B]) Wrap[T any](_ context.Context, _ *Registry, _ A, _ B, call func() (T, error)) (T, error) {
+	return call()
+}
+
+func (Wrapper2[A, B]) Do(_ context.Context, _ *Registry, _ A, _ B, call func() error) error {
+	return call()
+}
 
 func DeclareError(_ string, err error) error { return err }

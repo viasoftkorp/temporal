@@ -7,7 +7,8 @@
 //
 // Keys are declared in the failpoint catalog in either build. [Keys], [LookupKey], and
 // [Registry.KeyRegistrations] return entries containing core keys that execute in either build.
-// Whole-call instrumentation uses Wrapper and Wrapper2 in the core package.
+// Whole-call instrumentation uses [Wrapper] and [Wrapper2]. Without test_dep, their Wrap and Do
+// methods run the wrapped call directly, skipping fault injection and scope functions.
 //
 // Pass a registry explicitly to Fail, Execute, or Trip, or attach registries with
 // [WithRegistry] and pass [FromCtx] as the registry. Core execution tries registries in
